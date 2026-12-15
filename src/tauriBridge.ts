@@ -16,6 +16,7 @@ export function isTauriRuntime(): boolean {
 }
 
 const PREVIEW_CONFIG_KEY = "warp-term-preview-config";
+const PREVIEW_SESSIONS_KEY = "reonucleus-sessions";
 
 type OutputListener = (payload: PtyOutputPayload) => void;
 type ExitListener = (payload: PtyExitPayload) => void;
@@ -118,6 +119,29 @@ export async function saveConfig(config: AppConfig): Promise<void> {
   }
   try {
     localStorage.setItem(PREVIEW_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors in preview mode
+  }
+}
+
+export async function loadSessionsJson(): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string | null>("load_sessions");
+  }
+  try {
+    return localStorage.getItem(PREVIEW_SESSIONS_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveSessionsJson(json: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("save_sessions", { json });
+    return;
+  }
+  try {
+    localStorage.setItem(PREVIEW_SESSIONS_KEY, json);
   } catch {
     // Ignore storage quota errors in preview mode
   }

@@ -30,10 +30,12 @@ import {
   listFiles,
   loadConfig,
   loadHistory,
+  loadSessionsJson,
   loadZoxideDirs,
   ptyKill,
   ptyWrite,
   saveConfig,
+  saveSessionsJson,
 } from "./tauriBridge";
 import { DEFAULT_CONFIG } from "./themes";
 import type {
@@ -50,6 +52,134 @@ let idSeq = 1;
 function nextId(prefix: string): string {
   idSeq += 1;
   return `${prefix}-${Date.now().toString(36)}-${idSeq}`;
+}
+
+function bumpIdSeqFromId(id: string): void {
+  const match = /-(\d+)$/.exec(id);
+  if (match) {
+    const num = Number.parseInt(match[1], 10);
+    if (Number.isFinite(num) && num >= idSeq) {
+      idSeq = num + 1;
+    }
+  }
+}
+
+function isValidSplitNode(node: unknown): node is SplitNode {
+  if (!node || typeof node !== "object") return false;
+  const candidate = node as Record<string, unknown>;
+  if (candidate.type === "leaf") {
+    return typeof candidate.paneId === "string" && candidate.paneId.length > 0;
+  }
+  if (candidate.type === "split") {
+    return (
+      typeof candidate.id === "string" &&
+      candidate.id.length > 0 &&
+      (candidate.direction === "horizontal" ||
+        candidate.direction === "vertical") &&
+      isValidSplitNode(candidate.first) &&
+      isValidSplitNode(candidate.second)
+    );
+  }
+  return false;
+}
+
+function bumpIdSeqFromNode(node: SplitNode): void {
+  if (node.type === "leaf") {
+    bumpIdSeqFromId(node.paneId);
+    return;
+  }
+  bumpIdSeqFromId(node.id);
+  bumpIdSeqFromNode(node.first);
+  bumpIdSeqFromNode(node.second);
+}
+
+function parseSavedSessions(
+  raw: string
+): { sessions: TerminalSession[]; activeSessionId: string } | null {
+  try {
+    const parsed = JSON.parse(raw) as {
+      sessions?: unknown;
+      activeSessionId?: unknown;
+    };
+    if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) {
+      return null;
+    }
+
+    const validSessions: TerminalSession[] = [];
+    for (const item of parsed.sessions) {
+      if (!item || typeof item !== "object") return null;
+      const s = item as Partial<TerminalSession>;
+      if (
+        typeof s.id !== "string" ||
+        !s.id ||
+        typeof s.name !== "string" ||
+        !s.name.trim() ||
+        !Array.isArray(s.tabs) ||
+        s.tabs.length === 0
+      ) {
+        return null;
+      }
+
+      const validTabs: TerminalTab[] = [];
+      for (const tabItem of s.tabs) {
+        if (!tabItem || typeof tabItem !== "object") continue;
+        const t = tabItem as Partial<TerminalTab>;
+        if (
+          typeof t.id !== "string" ||
+          !t.id ||
+          typeof t.title !== "string" ||
+          !isValidSplitNode(t.root)
+        ) {
+          continue;
+        }
+        const leafIds = collectLeafIds(t.root);
+        if (leafIds.length === 0) continue;
+        const activePaneId =
+          typeof t.activePaneId === "string" && leafIds.includes(t.activePaneId)
+            ? t.activePaneId
+            : leafIds[0];
+        bumpIdSeqFromId(t.id);
+        bumpIdSeqFromNode(t.root);
+        validTabs.push({
+          id: t.id,
+          title: t.title,
+          root: t.root,
+          activePaneId,
+        });
+      }
+
+      if (validTabs.length === 0) return null;
+
+      bumpIdSeqFromId(s.id);
+      const activeTabId =
+        typeof s.activeTabId === "string" &&
+        validTabs.some((t) => t.id === s.activeTabId)
+          ? s.activeTabId
+          : validTabs[0].id;
+
+      validSessions.push({
+        id: s.id,
+        name: s.name.trim(),
+        tabs: validTabs,
+        activeTabId,
+        floatingPaneId: null,
+        floatingVisible: false,
+        createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
+      });
+    }
+
+    if (validSessions.length === 0) return null;
+
+    const activeSessionId =
+      typeof parsed.activeSessionId === "string" &&
+      validSessions.some((s) => s.id === parsed.activeSessionId)
+        ? parsed.activeSessionId
+        : validSessions[0].id;
+
+    return { sessions: validSessions, activeSessionId };
+  } catch {
+    return null;
+  }
 }
 
 function collectLeafIds(node: SplitNode): string[] {
@@ -147,6 +277,8 @@ export const App: React.FC = () => {
   const [sessionCommands, setSessionCommands] = useState<string[]>([]);
 
   const saveTimerRef = useRef<number | null>(null);
+  const sessionsHydratedRef = useRef(false);
+  const sessionsSaveTimerRef = useRef<number | null>(null);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -185,7 +317,48 @@ export const App: React.FC = () => {
     void loadHistory().then((items) => {
       setDiskHistory(items);
     });
+    void loadSessionsJson()
+      .then((raw) => {
+        if (!raw) return;
+        const restored = parseSavedSessions(raw);
+        if (restored) {
+          setSessions(restored.sessions);
+          setActiveSessionId(restored.activeSessionId);
+        }
+      })
+      .finally(() => {
+        sessionsHydratedRef.current = true;
+      });
   }, []);
+
+  // Debounce-save sessions whenever sessions or activeSessionId change
+  useEffect(() => {
+    if (!sessionsHydratedRef.current) return;
+    if (sessionsSaveTimerRef.current !== null) {
+      window.clearTimeout(sessionsSaveTimerRef.current);
+    }
+    sessionsSaveTimerRef.current = window.setTimeout(() => {
+      sessionsSaveTimerRef.current = null;
+      void saveSessionsJson(JSON.stringify({ sessions, activeSessionId }));
+    }, 250);
+    return () => {
+      if (sessionsSaveTimerRef.current !== null) {
+        window.clearTimeout(sessionsSaveTimerRef.current);
+        sessionsSaveTimerRef.current = null;
+      }
+    };
+  }, [sessions, activeSessionId]);
+
+  const handleRenameSession = useCallback(
+    (sessionId: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!trimmed) return;
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, name: trimmed } : s))
+      );
+    },
+    []
+  );
 
   // Sync CSS tokens to root element whenever config changes
   useEffect(() => {
@@ -1399,6 +1572,7 @@ export const App: React.FC = () => {
           onDeleteSession={(id) => {
             setSessions((prev) => prev.filter((s) => s.id !== id));
           }}
+          onRenameSession={handleRenameSession}
           onClose={() => {
             setActiveModal("none");
             focusActiveTerminal();

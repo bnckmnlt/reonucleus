@@ -1391,6 +1391,7 @@ label.setting-row-title {
   color: var(--color-accent);
 }
 
+.quick-rename-btn,
 .quick-delete-btn {
   display: inline-flex;
   align-items: center;
@@ -1401,9 +1402,25 @@ label.setting-row-title {
   color: var(--color-text-muted);
 }
 
+.quick-rename-btn:hover {
+  color: var(--color-text-primary);
+  background-color: var(--color-surface-pill);
+}
+
 .quick-delete-btn:hover {
   color: var(--color-danger-text);
   background-color: var(--color-danger-bg);
+}
+
+.quick-rename-input {
+  width: 100%;
+  font-size: var(--text-sm);
+  color: var(--color-text-primary);
+  background-color: var(--color-surface-pill);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-xs);
+  padding: 1px var(--space-1-5);
+  outline: none;
 }
 
 .quick-enter-hint {

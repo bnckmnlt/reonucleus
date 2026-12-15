@@ -163,6 +163,8 @@ fn main() {
             history::list_dirs,
             config::load_config,
             config::save_config,
+            config::load_sessions,
+            config::save_sessions,
             tools::check_tools,
             tools::list_shells,
             tools::save_clipboard_image,

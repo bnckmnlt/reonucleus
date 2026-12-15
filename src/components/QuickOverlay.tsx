@@ -4,6 +4,7 @@ import {
   CornerDownLeft,
   History,
   Layers,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -26,6 +27,7 @@ export interface SessionsOverlayProps {
   onSelectSession: (id: string) => void;
   onCreateSession: (name: string) => void;
   onDeleteSession: (id: string) => void;
+  onRenameSession: (id: string, name: string) => void;
   onClose: () => void;
 }
 
@@ -63,12 +65,48 @@ interface OverlayRow {
 export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const cancelRenameRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (editingSessionId) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [editingSessionId]);
+
+  const startRename = (sessionId: string, currentName: string) => {
+    cancelRenameRef.current = false;
+    setEditingSessionId(sessionId);
+    setEditingName(currentName);
+  };
+
+  const commitRename = () => {
+    if (props.mode === "sessions" && editingSessionId) {
+      const trimmed = editingName.trim();
+      if (trimmed) {
+        props.onRenameSession(editingSessionId, trimmed);
+      }
+    }
+    setEditingSessionId(null);
+    setEditingName("");
+    inputRef.current?.focus();
+  };
+
+  const cancelRename = () => {
+    cancelRenameRef.current = true;
+    setEditingSessionId(null);
+    setEditingName("");
+    inputRef.current?.focus();
+  };
 
   const rows: OverlayRow[] = useMemo(() => {
     const trimmed = query.trim();
@@ -228,6 +266,8 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (editingSessionId !== null) return;
+
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -400,14 +440,57 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                       )}
                     </span>
                     <div className="quick-row-text">
-                      <span
-                        className={`quick-row-title${
-                          isHistory ? " is-mono" : ""
-                        }`}
-                        title={row.title}
-                      >
-                        {row.title}
-                      </span>
+                      {props.mode === "sessions" &&
+                      row.sessionId &&
+                      editingSessionId === row.sessionId ? (
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          className="quick-rename-input"
+                          aria-label={`Rename session ${row.title}`}
+                          value={editingName}
+                          onChange={(e) => setEditingName(e.target.value)}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              commitRename();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelRename();
+                            }
+                          }}
+                          onBlur={() => {
+                            if (cancelRenameRef.current) {
+                              cancelRenameRef.current = false;
+                              return;
+                            }
+                            commitRename();
+                          }}
+                        />
+                      ) : (
+                        <span
+                          className={`quick-row-title${
+                            isHistory ? " is-mono" : ""
+                          }`}
+                          title={row.title}
+                          onDoubleClick={
+                            props.mode === "sessions" &&
+                            !row.isCreate &&
+                            row.sessionId
+                              ? (e) => {
+                                  e.stopPropagation();
+                                  startRename(row.sessionId!, row.title);
+                                }
+                              : undefined
+                          }
+                        >
+                          {row.title}
+                        </span>
+                      )}
                       {row.subtitle && (
                         <span className="quick-row-subtitle">
                           {row.subtitle}
@@ -426,6 +509,24 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                         Active
                       </span>
                     )}
+                    {props.mode === "sessions" &&
+                      !row.isCreate &&
+                      row.sessionId && (
+                        <button
+                          type="button"
+                          className="quick-rename-btn"
+                          aria-label={`Rename session ${row.title}`}
+                          title="Rename session"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (row.sessionId) {
+                              startRename(row.sessionId, row.title);
+                            }
+                          }}
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                        </button>
+                      )}
                     {props.mode === "sessions" &&
                       !row.isCreate &&
                       !row.isCurrent &&

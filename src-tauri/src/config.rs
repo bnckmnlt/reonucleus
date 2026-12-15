@@ -101,6 +101,26 @@ pub fn save_config(config: AppConfig) -> Result<(), String> {
     fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
 }
 
+fn sessions_path() -> Result<PathBuf, String> {
+    let dir = dirs::config_dir().ok_or_else(|| "Could not determine config directory".to_string())?;
+    Ok(dir.join("warp-term").join("sessions.json"))
+}
+
+#[tauri::command]
+pub fn load_sessions() -> Option<String> {
+    let path = sessions_path().ok()?;
+    fs::read_to_string(path).ok()
+}
+
+#[tauri::command]
+pub fn save_sessions(json: String) -> Result<(), String> {
+    let path = sessions_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    fs::write(&path, json).map_err(|e| format!("Failed to write sessions: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
