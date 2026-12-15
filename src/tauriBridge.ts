@@ -1,0 +1,420 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { DEFAULT_CONFIG, THEME_PRESETS } from "./themes";
+import type {
+  AiMode,
+  AiResponse,
+  AppConfig,
+  PtyExitPayload,
+  PtyOutputPayload,
+  ToolStatus,
+} from "./types";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+const PREVIEW_CONFIG_KEY = "warp-term-preview-config";
+
+type OutputListener = (payload: PtyOutputPayload) => void;
+type ExitListener = (payload: PtyExitPayload) => void;
+
+const previewOutputListeners = new Set<OutputListener>();
+const previewExitListeners = new Set<ExitListener>();
+const previewBuffers = new Map<string, string>();
+
+const PROMPT = "\x1b[1;34m~/repos/warp-term\x1b[0m \x1b[32mmain\x1b[0m \x1b[1;35m❯\x1b[0m ";
+
+function emitPreviewOutput(id: string, data: string): void {
+  for (const fn of previewOutputListeners) {
+    fn({ id, data });
+  }
+}
+
+function emitPreviewExit(id: string): void {
+  for (const fn of previewExitListeners) {
+    fn({ id });
+  }
+}
+
+function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
+  const base = { ...DEFAULT_CONFIG, ...(raw ?? {}) };
+  const preset = base.preset in THEME_PRESETS ? base.preset : DEFAULT_CONFIG.preset;
+  const opacity = Number.isFinite(base.opacity)
+    ? Math.min(1, Math.max(0.6, base.opacity))
+    : DEFAULT_CONFIG.opacity;
+  const font_size = Number.isFinite(base.font_size)
+    ? Math.min(24, Math.max(10, Math.round(base.font_size)))
+    : DEFAULT_CONFIG.font_size;
+  const padding = Number.isFinite(base.padding)
+    ? Math.min(36, Math.max(0, Math.round(base.padding)))
+    : DEFAULT_CONFIG.padding;
+  const surface_style = base.surface_style === "solid" ? "solid" : "glass";
+  const cursor_style =
+    base.cursor_style === "block" || base.cursor_style === "underline"
+      ? base.cursor_style
+      : "bar";
+  const ai_backend =
+    base.ai_backend === "claude" ||
+    base.ai_backend === "ollama" ||
+    base.ai_backend === "agy"
+      ? base.ai_backend
+      : "auto";
+  const ambient_gradient =
+    typeof base.ambient_gradient === "boolean"
+      ? base.ambient_gradient
+      : DEFAULT_CONFIG.ambient_gradient;
+  const gradient_intensity = Number.isFinite(base.gradient_intensity)
+    ? Math.min(1, Math.max(0, base.gradient_intensity))
+    : DEFAULT_CONFIG.gradient_intensity;
+  const window_radius = Number.isFinite(base.window_radius)
+    ? Math.min(20, Math.max(0, Math.round(base.window_radius)))
+    : DEFAULT_CONFIG.window_radius;
+  const accent_override =
+    typeof base.accent_override === "string" &&
+    /^#[0-9a-fA-F]{6}$/.test(base.accent_override.trim())
+      ? base.accent_override.trim()
+      : null;
+  const onboarding_completed =
+    typeof base.onboarding_completed === "boolean"
+      ? base.onboarding_completed
+      : DEFAULT_CONFIG.onboarding_completed;
+  return {
+    surface_style,
+    opacity,
+    preset,
+    font_size,
+    padding,
+    cursor_style,
+    ai_backend,
+    ollama_model: base.ollama_model?.trim() || DEFAULT_CONFIG.ollama_model,
+    shell: base.shell ?? null,
+    ambient_gradient,
+    gradient_intensity,
+    window_radius,
+    accent_override,
+    onboarding_completed,
+  };
+}
+
+export async function loadConfig(): Promise<AppConfig> {
+  if (isTauriRuntime()) {
+    const cfg = await invoke<AppConfig>("load_config");
+    return sanitizeConfig(cfg);
+  }
+  try {
+    const raw = localStorage.getItem(PREVIEW_CONFIG_KEY);
+    return sanitizeConfig(raw ? (JSON.parse(raw) as Partial<AppConfig>) : null);
+  } catch {
+    return { ...DEFAULT_CONFIG };
+  }
+}
+
+export async function saveConfig(config: AppConfig): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("save_config", { config });
+    return;
+  }
+  try {
+    localStorage.setItem(PREVIEW_CONFIG_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors in preview mode
+  }
+}
+
+export async function checkTools(): Promise<ToolStatus[]> {
+  if (isTauriRuntime()) {
+    return invoke<ToolStatus[]>("check_tools");
+  }
+  return [
+    {
+      id: "starship",
+      name: "Starship Prompt",
+      description: "Fast, customizable Rust shell prompt",
+      category: "Recommended",
+      installed: true,
+      install_cmd: "curl -sS https://starship.rs/install.sh | sh -s -- -y",
+    },
+    {
+      id: "zoxide",
+      name: "Zoxide (zi)",
+      description: "Smarter cd command with Alt+Z interactive jump",
+      category: "Recommended",
+      installed: false,
+      install_cmd: "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh",
+    },
+    {
+      id: "fzf",
+      name: "fzf",
+      description: "General-purpose command-line fuzzy finder",
+      category: "Recommended",
+      installed: false,
+      install_cmd: "git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf && ~/.fzf/install --all",
+    },
+    {
+      id: "ollama",
+      name: "Ollama",
+      description: "Run local LLMs for offline Alt+A AI commands",
+      category: "AI Backends",
+      installed: false,
+      install_cmd: "curl -fsSL https://ollama.com/install.sh | sh",
+    },
+    {
+      id: "claude",
+      name: "Claude Code CLI",
+      description: "Anthropic Claude CLI for Alt+A AI commands",
+      category: "AI Backends",
+      installed: false,
+      install_cmd: "npm install -g @anthropic-ai/claude-code",
+    },
+  ];
+}
+
+export async function listDirs(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("list_dirs");
+  }
+  return [
+    "~/repos/warp-term",
+    "~/repos/warp-term/src",
+    "~/repos/warp-term/src-tauri",
+    "~/Projects",
+    "~/Documents",
+    "~/Downloads",
+    "~/.config",
+  ];
+}
+
+export async function listFiles(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("list_files");
+  }
+  return [
+    "src/App.tsx",
+    "src/styles.css",
+    "src/types.ts",
+    "src/components/TerminalPane.tsx",
+    "src/components/QuickOverlay.tsx",
+    "src-tauri/src/main.rs",
+    "package.json",
+  ];
+}
+
+export async function loadZoxideDirs(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("load_zoxide_dirs");
+  }
+  return [
+    "~/repos/warp-term",
+    "~/Projects",
+    "~/Downloads",
+    "~/.config/warp-term",
+    "/etc",
+  ];
+}
+
+export async function loadHistory(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("load_history");
+  }
+  return [
+    "cargo tauri dev",
+    "git status -sb",
+    "npm run build",
+    "rg --files src/",
+    "docker compose ps",
+    "kubectl get pods -A",
+    "journalctl -xeu sshd --no-pager | tail -n 40",
+    "find . -maxdepth 2 -type f -name '*.rs'",
+  ];
+}
+
+export async function ptySpawn(
+  id: string,
+  rows: number,
+  cols: number,
+  shell: string | null
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("pty_spawn", { id, rows, cols, shell });
+    return;
+  }
+  previewBuffers.set(id, "");
+  window.setTimeout(() => {
+    emitPreviewOutput(
+      id,
+      `\x1b[2mWarpTerm 0.1.0 · ${cols}×${rows} · Ctrl+R history · Alt+A AI · Alt+, settings\x1b[0m\r\n${PROMPT}`
+    );
+  }, 16);
+}
+
+export async function ptyWrite(id: string, data: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("pty_write", { id, data });
+    return;
+  }
+  let buf = previewBuffers.get(id) ?? "";
+  for (const ch of data) {
+    if (ch === "\r" || ch === "\n") {
+      const cmd = buf.trim();
+      previewBuffers.set(id, "");
+      emitPreviewOutput(id, "\r\n");
+      if (cmd === "clear") {
+        emitPreviewOutput(id, "\x1b[2J\x1b[H" + PROMPT);
+      } else if (cmd === "exit") {
+        emitPreviewOutput(id, "logout\r\n");
+        emitPreviewExit(id);
+        return;
+      } else if (cmd === "ls" || cmd === "ls -la") {
+        emitPreviewOutput(
+          id,
+          "\x1b[1;34msrc\x1b[0m  \x1b[1;34msrc-tauri\x1b[0m  index.html  package.json  tsconfig.json  vite.config.ts\r\n" +
+            PROMPT
+        );
+      } else if (cmd === "pwd") {
+        emitPreviewOutput(id, "/home/montealto/repos/warp-term\r\n" + PROMPT);
+      } else if (cmd.startsWith("git status")) {
+        emitPreviewOutput(
+          id,
+          "## main...origin/main\r\n \x1b[32mM\x1b[0m src/App.tsx\r\n" + PROMPT
+        );
+      } else if (cmd === "help") {
+        emitPreviewOutput(
+          id,
+          "Shortcuts: Alt+T tab · Alt+N split · Alt+F float · Alt+A AI · Ctrl+R history · Ctrl+O sessions · Alt+, settings\r\n" +
+            PROMPT
+        );
+      } else if (cmd.length > 0) {
+        emitPreviewOutput(id, `\x1b[2m✓\x1b[0m ${cmd}\r\n` + PROMPT);
+      } else {
+        emitPreviewOutput(id, PROMPT);
+      }
+      buf = "";
+    } else if (ch === "\x7f" || ch === "\b") {
+      if (buf.length > 0) {
+        buf = buf.slice(0, -1);
+        previewBuffers.set(id, buf);
+        emitPreviewOutput(id, "\b \b");
+      }
+    } else if (ch === "\x03") {
+      buf = "";
+      previewBuffers.set(id, "");
+      emitPreviewOutput(id, "^C\r\n" + PROMPT);
+    } else if (ch >= " ") {
+      buf += ch;
+      previewBuffers.set(id, buf);
+      emitPreviewOutput(id, ch);
+    }
+  }
+}
+
+export async function ptyResize(
+  id: string,
+  rows: number,
+  cols: number
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("pty_resize", {
+      id,
+      rows: Math.max(1, Math.floor(rows)),
+      cols: Math.max(1, Math.floor(cols)),
+    });
+  }
+}
+
+export async function ptyKill(id: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("pty_kill", { id });
+    return;
+  }
+  previewBuffers.delete(id);
+}
+
+export async function listenPtyOutput(
+  handler: OutputListener
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<PtyOutputPayload>("pty-output", (event) => {
+      handler(event.payload);
+    });
+  }
+  previewOutputListeners.add(handler);
+  return () => {
+    previewOutputListeners.delete(handler);
+  };
+}
+
+export async function listenPtyExit(handler: ExitListener): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<PtyExitPayload>("pty-exit", (event) => {
+      handler(event.payload);
+    });
+  }
+  previewExitListeners.add(handler);
+  return () => {
+    previewExitListeners.delete(handler);
+  };
+}
+
+export async function aiQuery(params: {
+  prompt: string;
+  mode: AiMode;
+  backend: string;
+  ollamaModel: string;
+}): Promise<AiResponse> {
+  if (isTauriRuntime()) {
+    return invoke<AiResponse>("ai_query", {
+      prompt: params.prompt,
+      mode: params.mode,
+      backend: params.backend,
+      ollamaModel: params.ollamaModel,
+      ollama_model: params.ollamaModel,
+    });
+  }
+  const started = performance.now();
+  await new Promise((r) => window.setTimeout(r, 240));
+  const elapsed_ms = Math.round(performance.now() - started);
+  const resolved = params.backend === "auto" ? "claude" : params.backend;
+
+  if (params.prompt.trim().toLowerCase() === "simulate-error") {
+    return {
+      text: "No AI CLI found in PATH (checked: claude, agy, ollama). Install one or switch backend in Settings.",
+      is_error: true,
+      elapsed_ms,
+      backend: "none",
+    };
+  }
+
+  if (params.mode === "cmd") {
+    const q = params.prompt.toLowerCase();
+    const suggested = q.includes("large") || q.includes("100mb")
+      ? "find . -type f -size +100M -mtime -7 -exec ls -lh {} +"
+      : q.includes("port")
+        ? "ss -tulpn | rg LISTEN"
+        : q.includes("git")
+          ? "git log --oneline --graph --decorate -n 15"
+          : `rg -n "${params.prompt.replace(/"/g, '\\"')}" src/`;
+    return {
+      text: suggested,
+      is_error: false,
+      elapsed_ms,
+      backend: resolved,
+    };
+  }
+
+  if (params.mode === "enhance") {
+    return {
+      text: `Context & Objective: ${params.prompt.trim()}\nConstraints: Preserve existing public interfaces, handle edge cases explicitly, and verify with automated tests before concluding.`,
+      is_error: false,
+      elapsed_ms,
+      backend: resolved,
+    };
+  }
+
+  return {
+    text: `In Linux/Unix shells, "${params.prompt.trim()}" can be inspected safely with --help or man pages before running with elevated privileges.`,
+    is_error: false,
+    elapsed_ms,
+    backend: resolved,
+  };
+}

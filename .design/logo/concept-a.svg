@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Concept A: Core Prompt — Precision C-ring with inward terminal chevron cut + solid nucleus core -->
+  <path fill="#000000" fill-rule="evenodd" d="M 128 28 A 100 100 0 1 0 198.71 198.71 L 173.25 173.25 A 64 64 0 1 1 173.25 82.75 L 198.71 57.29 A 100 100 0 0 0 128 28 Z"/>
+  <path fill="#000000" d="M 164 128 L 216 96 L 216 118 L 192 128 L 216 138 L 216 160 Z"/>
+  <circle cx="128" cy="128" r="24" fill="#000000"/>
+</svg>

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Reonucleus — Split Nucleus Logo</title>
+  <defs>
+    <mask id="core-cutout">
+      <rect width="256" height="256" fill="#ffffff"/>
+      <circle cx="128" cy="128" r="32" fill="#000000"/>
+    </mask>
+    <linearGradient id="indigo-core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <!-- Dark rounded app-icon tile -->
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0f1117"/>
+  <!-- Nested binary-split panes with true transparent cutout for the nucleus -->
+  <g mask="url(#core-cutout)">
+    <rect x="36" y="36" width="84" height="184" rx="20" fill="#fafafa"/>
+    <rect x="136" y="36" width="84" height="86" rx="20" fill="#fafafa" fill-opacity="0.88"/>
+    <rect x="136" y="134" width="84" height="86" rx="20" fill="#fafafa" fill-opacity="0.72"/>
+  </g>
+  <!-- Electric Indigo central nucleus core -->
+  <circle cx="128" cy="128" r="20" fill="url(#indigo-core)"/>
+</svg>

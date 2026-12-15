@@ -1,0 +1,331 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  CornerDownLeft,
+  Loader2,
+  Play,
+  Sparkles,
+  TerminalSquare,
+  X,
+} from "lucide-react";
+import { aiQuery } from "../tauriBridge";
+import type { AiBackendId, AiMode, AiResponse } from "../types";
+import { Select } from "./Select";
+
+const AI_BACKEND_OPTIONS = [
+  { value: "auto", label: "auto" },
+  { value: "claude", label: "claude" },
+  { value: "ollama", label: "ollama" },
+  { value: "agy", label: "agy" },
+];
+
+interface AiCommandBarProps {
+  backend: AiBackendId;
+  ollamaModel: string;
+  onChangeBackend: (backend: AiBackendId) => void;
+  onInsertText: (text: string) => void;
+  onRunText: (text: string) => void;
+  onClose: () => void;
+}
+
+const MODE_TABS: Array<{
+  id: AiMode;
+  label: string;
+  placeholder: string;
+}> = [
+  {
+    id: "enhance",
+    label: "Enhance Prompt",
+    placeholder: "Refactor auth handler to enforce rate limits per IP",
+  },
+  {
+    id: "cmd",
+    label: "Suggest Cmd",
+    placeholder: "Find files larger than 100MB modified in the last 7 days",
+  },
+  {
+    id: "ask",
+    label: "Ask AI",
+    placeholder: "What is the difference between SIGTERM and SIGKILL?",
+  },
+];
+
+export const AiCommandBar: React.FC<AiCommandBarProps> = ({
+  backend,
+  ollamaModel,
+  onChangeBackend,
+  onInsertText,
+  onRunText,
+  onClose,
+}) => {
+  const [mode, setMode] = useState<AiMode>("cmd");
+  const [prompt, setPrompt] = useState("");
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [liveMs, setLiveMs] = useState(0);
+  const [response, setResponse] = useState<AiResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    if (!loading) return;
+    const start = performance.now();
+    const timer = window.setInterval(() => {
+      setLiveMs(Math.round(performance.now() - start));
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [loading]);
+
+  const activeModeMeta =
+    MODE_TABS.find((t) => t.id === mode) ?? MODE_TABS[1];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = prompt.trim();
+    if (!trimmed) {
+      setValidationError("Enter a description or question before running AI.");
+      inputRef.current?.focus();
+      return;
+    }
+    setValidationError(null);
+    setLoading(true);
+    setLiveMs(0);
+    setCopied(false);
+
+    try {
+      const res = await aiQuery({
+        prompt: trimmed,
+        mode,
+        backend,
+        ollamaModel,
+      });
+      setResponse(res);
+    } catch (err) {
+      setResponse({
+        text:
+          err instanceof Error
+            ? err.message
+            : "Unable to complete AI request. Check your CLI backend in Settings.",
+        is_error: true,
+        elapsed_ms: 0,
+        backend: "none",
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCopy = async () => {
+    if (!response || response.is_error) return;
+    try {
+      await navigator.clipboard.writeText(response.text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
+  const formatElapsed = (ms: number) =>
+    ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`;
+
+  return (
+    <section
+      className="ai-bar-dock"
+      aria-label="AI Command Bar"
+      onKeyDown={handleKeyDown}
+    >
+      <div className="ai-bar-card">
+        <div className="ai-bar-top">
+          <div
+            className="ai-mode-tabs"
+            role="tablist"
+            aria-label="AI assistant mode"
+          >
+            {MODE_TABS.map((tab) => {
+              const active = mode === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`ai-mode-tab${active ? " is-active" : ""}`}
+                  onClick={() => {
+                    setMode(tab.id);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="ai-bar-controls">
+            <Select
+              id="ai-bar-backend"
+              value={backend}
+              options={AI_BACKEND_OPTIONS}
+              onChange={(v) => onChangeBackend(v as AiBackendId)}
+              ariaLabel="AI backend"
+              compact
+              dropUp
+            />
+
+            <kbd className="keycap" aria-hidden="true">
+              Esc
+            </kbd>
+            <button
+              type="button"
+              className="icon-close-btn"
+              aria-label="Close AI Command Bar"
+              onClick={onClose}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <form className="ai-prompt-form" onSubmit={handleSubmit} noValidate>
+          <div className="ai-input-row">
+            <Sparkles
+              size={16}
+              className="ai-prompt-icon"
+              aria-hidden="true"
+            />
+            <label htmlFor="ai-prompt-input" className="sr-only">
+              {activeModeMeta.label}
+            </label>
+            <input
+              ref={inputRef}
+              id="ai-prompt-input"
+              name="ai_prompt"
+              type="text"
+              autoComplete="off"
+              aria-invalid={validationError ? "true" : undefined}
+              aria-describedby={
+                validationError ? "ai-prompt-error" : undefined
+              }
+              className="ai-prompt-input"
+              placeholder={activeModeMeta.placeholder}
+              value={prompt}
+              onChange={(e) => {
+                setPrompt(e.target.value);
+                if (validationError) setValidationError(null);
+              }}
+            />
+
+            {loading ? (
+              <div className="ai-loading-pill" role="status" aria-live="polite">
+                <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+                <span>{formatElapsed(liveMs)}</span>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                className={
+                  response && !response.is_error
+                    ? "secondary-pill-btn"
+                    : "primary-pill-btn"
+                }
+              >
+                <span>Generate</span>
+                <CornerDownLeft size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          {validationError && (
+            <p id="ai-prompt-error" className="ai-validation-error">
+              {validationError}
+            </p>
+          )}
+        </form>
+
+        {response && (
+          <div
+            className={`ai-result-panel${
+              response.is_error ? " is-error" : ""
+            }`}
+            role={response.is_error ? "alert" : "region"}
+            aria-label="AI response"
+          >
+            <div className="ai-result-body">
+              {response.is_error && (
+                <AlertCircle
+                  size={15}
+                  className="ai-error-icon"
+                  aria-hidden="true"
+                />
+              )}
+              <pre
+                className={`ai-result-text${
+                  mode === "cmd" && !response.is_error ? " is-cmd" : ""
+                }`}
+              >
+                {response.text}
+              </pre>
+            </div>
+
+            <div className="ai-result-footer">
+              <span className="ai-result-meta">
+                <span>{response.backend}</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatElapsed(response.elapsed_ms)}</span>
+              </span>
+
+              {!response.is_error && (
+                <div className="ai-result-actions">
+                  <button
+                    type="button"
+                    className="secondary-pill-btn"
+                    onClick={handleCopy}
+                  >
+                    {copied ? (
+                      <Check size={13} aria-hidden="true" />
+                    ) : (
+                      <Copy size={13} aria-hidden="true" />
+                    )}
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-pill-btn"
+                    onClick={() => onInsertText(response.text)}
+                  >
+                    <TerminalSquare size={13} aria-hidden="true" />
+                    <span>Insert</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-pill-btn"
+                    onClick={() => onRunText(response.text)}
+                  >
+                    <Play size={13} aria-hidden="true" />
+                    <span>Run</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};

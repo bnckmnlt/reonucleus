@@ -1,0 +1,302 @@
+import React, { useEffect, useRef } from "react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { THEME_PRESETS } from "../themes";
+import { ptyResize, ptySpawn, ptyWrite } from "../tauriBridge";
+import type { AppConfig } from "../types";
+
+const terminalRegistry = new Map<string, { term: Terminal; fit: FitAddon }>();
+
+export function writeToRegisteredTerminal(id: string, data: string): void {
+  const entry = terminalRegistry.get(id);
+  if (entry) {
+    entry.term.write(data);
+  }
+}
+
+export function focusRegisteredTerminal(id: string): void {
+  const entry = terminalRegistry.get(id);
+  if (entry) {
+    try {
+      entry.fit.fit();
+    } catch {
+      // Ignore fit errors when hidden
+    }
+    entry.term.focus();
+  }
+}
+
+interface TerminalPaneProps {
+  paneId: string;
+  config: AppConfig;
+  isActive: boolean;
+  isVisible: boolean;
+  isSplit: boolean;
+  onFocus: () => void;
+  onCommandEntered: (cmd: string) => void;
+}
+
+export const TerminalPane: React.FC<TerminalPaneProps> = ({
+  paneId,
+  config,
+  isActive,
+  isVisible,
+  isSplit,
+  onFocus,
+  onCommandEntered,
+}) => {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const spawnedRef = useRef(false);
+  const lastSizeRef = useRef<{ rows: number; cols: number }>({ rows: 0, cols: 0 });
+  const lineBufferRef = useRef("");
+  const onFocusRef = useRef(onFocus);
+  const onCommandEnteredRef = useRef(onCommandEntered);
+  const shellRef = useRef(config.shell);
+
+  onFocusRef.current = onFocus;
+  onCommandEnteredRef.current = onCommandEntered;
+  shellRef.current = config.shell;
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const presetTheme =
+      THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
+
+    const term = new Terminal({
+      allowTransparency: true,
+      minimumContrastRatio: 4.5,
+      cursorBlink: true,
+      cursorStyle: config.cursor_style,
+      cursorInactiveStyle: "none",
+      fontSize: config.font_size,
+      fontFamily:
+        '"JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      lineHeight: 1.24,
+      letterSpacing: 0,
+      scrollback: 5000,
+      macOptionIsMeta: true,
+      theme: presetTheme,
+    });
+
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(host);
+
+    terminalRegistry.set(paneId, { term, fit: fitAddon });
+
+    const syncFitAndSpawnOrResize = () => {
+      if (!host.isConnected || host.clientWidth < 20 || host.clientHeight < 20) {
+        return;
+      }
+      try {
+        fitAddon.fit();
+      } catch {
+        return;
+      }
+      const rows = Math.max(2, term.rows);
+      const cols = Math.max(10, term.cols);
+
+      if (!spawnedRef.current) {
+        spawnedRef.current = true;
+        lastSizeRef.current = { rows, cols };
+        void ptySpawn(paneId, rows, cols, shellRef.current);
+      } else if (
+        lastSizeRef.current.rows !== rows ||
+        lastSizeRef.current.cols !== cols
+      ) {
+        lastSizeRef.current = { rows, cols };
+        void ptyResize(paneId, rows, cols);
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      syncFitAndSpawnOrResize();
+      if (isActive && isVisible) {
+        term.focus();
+      }
+    });
+
+    const pasteClipboard = () => {
+      void navigator.clipboard
+        .readText()
+        .then((text) => {
+          if (!text) return;
+          const payload = text.includes("\n")
+            ? `\x1b[200~${text}\x1b[201~`
+            : text;
+          void ptyWrite(paneId, payload);
+        })
+        .catch(() => {});
+    };
+
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown") return true;
+      const key = e.key.toLowerCase();
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === "c") {
+        if (term.hasSelection()) {
+          void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          return false;
+        }
+        return true;
+      }
+      if (e.ctrlKey && !e.altKey && !e.metaKey && key === "v") {
+        pasteClipboard();
+        return false;
+      }
+      return true;
+    });
+
+    const dataDisposable = term.onData((data) => {
+      void ptyWrite(paneId, data);
+
+      if (!data.startsWith("\x1b")) {
+        for (const ch of data) {
+          if (ch === "\r" || ch === "\n") {
+            const submitted = lineBufferRef.current.trim();
+            if (submitted.length > 0) {
+              onCommandEnteredRef.current(submitted);
+            }
+            lineBufferRef.current = "";
+          } else if (ch === "\x7f" || ch === "\b") {
+            lineBufferRef.current = lineBufferRef.current.slice(0, -1);
+          } else if (ch === "\x03" || ch === "\x15") {
+            lineBufferRef.current = "";
+          } else if (ch >= " ") {
+            lineBufferRef.current += ch;
+          }
+        }
+      }
+    });
+
+    const textarea = host.querySelector("textarea");
+    const handleTextareaFocus = () => {
+      onFocusRef.current();
+    };
+    textarea?.addEventListener("focus", handleTextareaFocus);
+
+    let resizeRafId: number | null = null;
+    const observer = new ResizeObserver(() => {
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+      }
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = null;
+        syncFitAndSpawnOrResize();
+      });
+    });
+    observer.observe(host);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId);
+      }
+      observer.disconnect();
+      textarea?.removeEventListener("focus", handleTextareaFocus);
+      dataDisposable.dispose();
+      terminalRegistry.delete(paneId);
+      term.dispose();
+      spawnedRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paneId]);
+
+  useEffect(() => {
+    const entry = terminalRegistry.get(paneId);
+    const host = hostRef.current;
+    if (!entry) return;
+
+    const presetTheme =
+      THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
+    entry.term.options.theme = presetTheme;
+    entry.term.options.fontSize = config.font_size;
+    entry.term.options.cursorStyle = config.cursor_style;
+
+    if (isVisible && host && host.clientWidth >= 20 && host.clientHeight >= 20) {
+      const id = window.requestAnimationFrame(() => {
+        try {
+          entry.fit.fit();
+          const rows = Math.max(2, entry.term.rows);
+          const cols = Math.max(10, entry.term.cols);
+          if (!spawnedRef.current) {
+            spawnedRef.current = true;
+            lastSizeRef.current = { rows, cols };
+            void ptySpawn(paneId, rows, cols, config.shell);
+          } else if (
+            lastSizeRef.current.rows !== rows ||
+            lastSizeRef.current.cols !== cols
+          ) {
+            lastSizeRef.current = { rows, cols };
+            void ptyResize(paneId, rows, cols);
+          }
+        } catch {
+          // Ignore transient layout measurements
+        }
+      });
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [
+    paneId,
+    config.preset,
+    config.font_size,
+    config.cursor_style,
+    config.padding,
+    config.shell,
+    isVisible,
+  ]);
+
+  useEffect(() => {
+    if (isActive && isVisible) {
+      const entry = terminalRegistry.get(paneId);
+      if (entry) {
+        const id = window.requestAnimationFrame(() => {
+          entry.term.focus();
+        });
+        return () => window.cancelAnimationFrame(id);
+      }
+    }
+  }, [paneId, isActive, isVisible]);
+
+  return (
+    <div
+      className={`terminal-pane${isSplit ? " is-split" : ""}${
+        isSplit && isActive ? " is-active-split" : ""
+      }`}
+      style={{ padding: `${config.padding}px` }}
+      onMouseDown={() => {
+        if (!isActive) {
+          onFocus();
+        }
+      }}
+      data-pane-id={paneId}
+    >
+      <div
+        ref={hostRef}
+        className="terminal-xterm-host"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const entry = terminalRegistry.get(paneId);
+          if (entry?.term.hasSelection()) {
+            void navigator.clipboard
+              .writeText(entry.term.getSelection())
+              .catch(() => {});
+            entry.term.clearSelection();
+          } else {
+            void navigator.clipboard
+              .readText()
+              .then((text) => {
+                if (!text) return;
+                const payload = text.includes("\n")
+                  ? `\x1b[200~${text}\x1b[201~`
+                  : text;
+                void ptyWrite(paneId, payload);
+              })
+              .catch(() => {});
+          }
+        }}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="840" viewBox="0 0 1600 840"><defs><filter id="grey"><feColorMatrix type="saturate" values="0"/></filter></defs><rect width="1600" height="840" fill="#f7f7f4"/><text x="60" y="78" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="40" font-weight="700" fill="#161616">Logo concepts</text><text x="60" y="116" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="20" fill="#6b6b6b">Concepts for review — pick a direction (or tell me what you like in each).</text><rect x="60" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#161616" stroke-width="2"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept A: Core Prompt — Precision C-ring with inward terminal chevron cut + solid nucleus core -->
+  <path fill="#000000" fill-rule="evenodd" d="M 128 28 A 100 100 0 1 0 198.71 198.71 L 173.25 173.25 A 64 64 0 1 1 173.25 82.75 L 198.71 57.29 A 100 100 0 0 0 128 28 Z"/>
+  <path fill="#000000" d="M 164 128 L 216 96 L 216 118 L 192 128 L 216 138 L 216 160 Z"/>
+  <circle cx="128" cy="128" r="24" fill="#000000"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="90" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept A: Core Prompt — Precision C-ring with inward terminal chevron cut + solid nucleus core -->
+  <path fill="#000000" fill-rule="evenodd" d="M 128 28 A 100 100 0 1 0 198.71 198.71 L 173.25 173.25 A 64 64 0 1 1 173.25 82.75 L 198.71 57.29 A 100 100 0 0 0 128 28 Z"/>
+  <path fill="#000000" d="M 164 128 L 216 96 L 216 118 L 192 128 L 216 138 L 216 160 Z"/>
+  <circle cx="128" cy="128" r="24" fill="#000000"/>
+</svg>
+</g><text x="122" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="180" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept A: Core Prompt — Precision C-ring with inward terminal chevron cut + solid nucleus core -->
+  <path fill="#000000" fill-rule="evenodd" d="M 128 28 A 100 100 0 1 0 198.71 198.71 L 173.25 173.25 A 64 64 0 1 1 173.25 82.75 L 198.71 57.29 A 100 100 0 0 0 128 28 Z"/>
+  <path fill="#000000" d="M 164 128 L 216 96 L 216 118 L 192 128 L 216 138 L 216 160 Z"/>
+  <circle cx="128" cy="128" r="24" fill="#000000"/>
+</svg>
+</g><text x="196" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="238" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept A: Core Prompt — Precision C-ring with inward terminal chevron cut + solid nucleus core -->
+  <path fill="#000000" fill-rule="evenodd" d="M 128 28 A 100 100 0 1 0 198.71 198.71 L 173.25 173.25 A 64 64 0 1 1 173.25 82.75 L 198.71 57.29 A 100 100 0 0 0 128 28 Z"/>
+  <path fill="#000000" d="M 164 128 L 216 96 L 216 118 L 192 128 L 216 138 L 216 160 Z"/>
+  <circle cx="128" cy="128" r="24" fill="#000000"/>
+</svg>
+</g><text x="246" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="90.0" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">A · Core Prompt</text><text x="90.0" y="664" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="15" font-weight="700" fill="#161616" letter-spacing="1.5">RECOMMENDED</text><text x="90.0" y="698" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">C-ring orbital with inward terminal chevron</text><text x="90.0" y="724" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">and solid nucleus core</text><rect x="562.667" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="592.667" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept B: Split Nucleus — Nested tiling panes (left full-height + right top/bottom) with central core -->
+  <rect x="28" y="28" width="88" height="200" rx="22" fill="#000000"/>
+  <rect x="134" y="28" width="94" height="92" rx="22" fill="#000000"/>
+  <rect x="134" y="138" width="94" height="90" rx="22" fill="#000000"/>
+  <circle cx="128" cy="128" r="30" fill="#ffffff"/>
+  <circle cx="128" cy="128" r="18" fill="#000000"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="592.667" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept B: Split Nucleus — Nested tiling panes (left full-height + right top/bottom) with central core -->
+  <rect x="28" y="28" width="88" height="200" rx="22" fill="#000000"/>
+  <rect x="134" y="28" width="94" height="92" rx="22" fill="#000000"/>
+  <rect x="134" y="138" width="94" height="90" rx="22" fill="#000000"/>
+  <circle cx="128" cy="128" r="30" fill="#ffffff"/>
+  <circle cx="128" cy="128" r="18" fill="#000000"/>
+</svg>
+</g><text x="624.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="682.667" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept B: Split Nucleus — Nested tiling panes (left full-height + right top/bottom) with central core -->
+  <rect x="28" y="28" width="88" height="200" rx="22" fill="#000000"/>
+  <rect x="134" y="28" width="94" height="92" rx="22" fill="#000000"/>
+  <rect x="134" y="138" width="94" height="90" rx="22" fill="#000000"/>
+  <circle cx="128" cy="128" r="30" fill="#ffffff"/>
+  <circle cx="128" cy="128" r="18" fill="#000000"/>
+</svg>
+</g><text x="698.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="740.667" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept B: Split Nucleus — Nested tiling panes (left full-height + right top/bottom) with central core -->
+  <rect x="28" y="28" width="88" height="200" rx="22" fill="#000000"/>
+  <rect x="134" y="28" width="94" height="92" rx="22" fill="#000000"/>
+  <rect x="134" y="138" width="94" height="90" rx="22" fill="#000000"/>
+  <circle cx="128" cy="128" r="30" fill="#ffffff"/>
+  <circle cx="128" cy="128" r="18" fill="#000000"/>
+</svg>
+</g><text x="748.667" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="592.6666666666667" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">B · Split Nucleus</text><text x="592.6666666666667" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">Asymmetric binary-split panes anchored by a</text><text x="592.6666666666667" y="696" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">central atomic core</text><rect x="1065.33" y="150" width="474.667" height="630" rx="18" fill="#fff" stroke="#e4e4e0" stroke-width="1"/><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1095.33" y="190" width="414.667" height="300" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept C: Monogram R — Engineered geometric R with nucleus dot and chevron leg -->
+  <rect x="44" y="32" width="38" height="192" rx="19" fill="#000000"/>
+  <path fill="#000000" d="M 96 32 L 146 32 A 54 54 0 0 1 146 140 L 116 140 L 116 106 L 146 106 A 20 20 0 0 0 146 66 L 96 66 Z"/>
+  <path fill="#000000" d="M 122 152 L 164 152 L 212 224 L 166 224 Z"/>
+  <circle cx="136" cy="86" r="14" fill="#000000"/>
+</svg>
+</g><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1095.33" y="516" width="64" height="64" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept C: Monogram R — Engineered geometric R with nucleus dot and chevron leg -->
+  <rect x="44" y="32" width="38" height="192" rx="19" fill="#000000"/>
+  <path fill="#000000" d="M 96 32 L 146 32 A 54 54 0 0 1 146 140 L 116 140 L 116 106 L 146 106 A 20 20 0 0 0 146 66 L 96 66 Z"/>
+  <path fill="#000000" d="M 122 152 L 164 152 L 212 224 L 166 224 Z"/>
+  <circle cx="136" cy="86" r="14" fill="#000000"/>
+</svg>
+</g><text x="1127.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">64px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1185.33" y="548" width="32" height="32" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept C: Monogram R — Engineered geometric R with nucleus dot and chevron leg -->
+  <rect x="44" y="32" width="38" height="192" rx="19" fill="#000000"/>
+  <path fill="#000000" d="M 96 32 L 146 32 A 54 54 0 0 1 146 140 L 116 140 L 116 106 L 146 106 A 20 20 0 0 0 146 66 L 96 66 Z"/>
+  <path fill="#000000" d="M 122 152 L 164 152 L 212 224 L 166 224 Z"/>
+  <circle cx="136" cy="86" r="14" fill="#000000"/>
+</svg>
+</g><text x="1201.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">32px</text><g filter="url(#grey)"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" x="1243.33" y="564" width="16" height="16" preserveAspectRatio="xMidYMid meet">
+  <!-- Concept C: Monogram R — Engineered geometric R with nucleus dot and chevron leg -->
+  <rect x="44" y="32" width="38" height="192" rx="19" fill="#000000"/>
+  <path fill="#000000" d="M 96 32 L 146 32 A 54 54 0 0 1 146 140 L 116 140 L 116 106 L 146 106 A 20 20 0 0 0 146 66 L 96 66 Z"/>
+  <path fill="#000000" d="M 122 152 L 164 152 L 212 224 L 166 224 Z"/>
+  <circle cx="136" cy="86" r="14" fill="#000000"/>
+</svg>
+</g><text x="1251.33" y="600" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="12" fill="#8a8a8a" text-anchor="middle">16px</text><text x="1095.3333333333335" y="636" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#161616">C · Monogram R</text><text x="1095.3333333333335" y="670" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">Engineered geometric R with detached</text><text x="1095.3333333333335" y="696" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" font-size="19" fill="#555">chevron leg and nucleus counter</text></svg>

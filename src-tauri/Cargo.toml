@@ -1,0 +1,21 @@
+[package]
+name = "warp-term"
+version = "0.1.0"
+edition = "2021"
+description = "Compact, fast, cross-platform Rust + Tauri terminal with UniClipboard/Warp UI, panes, sessions, and AI"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["custom-protocol"] }
+portable-pty = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

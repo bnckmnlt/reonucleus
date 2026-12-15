@@ -1,0 +1,106 @@
+export type SurfaceStyle = "glass" | "solid";
+
+export type ThemePresetId =
+  | "obsidian_glass"
+  | "nordic_frost"
+  | "cyber_dusk"
+  | "solid_graphite"
+  | "daylight_paper";
+
+export type CursorStyle = "bar" | "block" | "underline";
+
+export type AiBackendId = "auto" | "claude" | "ollama" | "agy";
+
+export type AiMode = "enhance" | "cmd" | "ask";
+
+export type SplitDirection = "horizontal" | "vertical";
+
+export type SplitNode =
+  | { type: "leaf"; paneId: string }
+  | {
+      type: "split";
+      id: string;
+      direction: SplitDirection;
+      first: SplitNode;
+      second: SplitNode;
+    };
+
+export interface AppConfig {
+  surface_style: SurfaceStyle;
+  opacity: number;
+  preset: ThemePresetId;
+  font_size: number;
+  padding: number;
+  cursor_style: CursorStyle;
+  ai_backend: AiBackendId;
+  ollama_model: string;
+  shell: string | null;
+  ambient_gradient: boolean;
+  gradient_intensity: number;
+  window_radius: number;
+  accent_override: string | null;
+  onboarding_completed: boolean;
+}
+
+export interface ToolStatus {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  installed: boolean;
+  install_cmd: string;
+}
+
+export interface AiResponse {
+  text: string;
+  is_error: boolean;
+  elapsed_ms: number;
+  backend: string;
+}
+
+export interface PtyOutputPayload {
+  id: string;
+  data: string;
+}
+
+export interface PtyExitPayload {
+  id: string;
+}
+
+export interface PaneItem {
+  id: string;
+  title: string;
+}
+
+export interface TerminalTab {
+  id: string;
+  title: string;
+  root: SplitNode;
+  activePaneId: string;
+}
+
+export interface TerminalSession {
+  id: string;
+  name: string;
+  tabs: TerminalTab[];
+  activeTabId: string;
+  floatingPaneId: string | null;
+  floatingVisible: boolean;
+  createdAt: number;
+}
+
+export type ActiveModal =
+  | "none"
+  | "settings"
+  | "history"
+  | "sessions"
+  | "zoxide"
+  | "files"
+  | "dirs";
+
+export type SettingsSection =
+  | "appearance"
+  | "typography"
+  | "ai"
+  | "shortcuts"
+  | "about";

@@ -1,0 +1,118 @@
+use serde::Serialize;
+use std::env;
+use std::ffi::OsStr;
+
+#[derive(Serialize, Clone)]
+pub struct ToolStatus {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub category: String,
+    pub installed: bool,
+    pub install_cmd: String,
+}
+
+fn is_in_paths(bin: &str, path_var: &OsStr) -> bool {
+    let candidates: Vec<String> = if cfg!(windows) {
+        vec![
+            bin.to_string(),
+            format!("{bin}.exe"),
+            format!("{bin}.cmd"),
+        ]
+    } else {
+        vec![bin.to_string()]
+    };
+
+    env::split_paths(path_var).any(|dir| candidates.iter().any(|c| dir.join(c).is_file()))
+}
+
+fn is_installed(bin: &str) -> bool {
+    env::var_os("PATH")
+        .map(|path_var| is_in_paths(bin, &path_var))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn check_tools() -> Vec<ToolStatus> {
+    let specs: &[(&str, &str, &str, &str, &str, &str)] = &[
+        (
+            "starship",
+            "Starship Prompt",
+            "Fast, customizable Rust shell prompt",
+            "Recommended",
+            "curl -sS https://starship.rs/install.sh | sh -s -- -y",
+            "winget install --id Starship.Starship -e",
+        ),
+        (
+            "zoxide",
+            "Zoxide (zi)",
+            "Smarter cd command with Alt+Z interactive jump",
+            "Recommended",
+            "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh",
+            "winget install --id ajeetdsouza.zoxide -e",
+        ),
+        (
+            "fzf",
+            "fzf",
+            "Command-line fuzzy finder",
+            "Recommended",
+            "sudo apt-get update && sudo apt-get install -y fzf",
+            "winget install --id junegunn.fzf -e",
+        ),
+        (
+            "ollama",
+            "Ollama",
+            "Run local AI models offline",
+            "AI Backend",
+            "curl -fsSL https://ollama.com/install.sh | sh",
+            "winget install --id Ollama.Ollama -e",
+        ),
+        (
+            "claude",
+            "Claude Code CLI",
+            "Fast AI assistant backend for Alt+A",
+            "AI Backend",
+            "npm install -g @anthropic-ai/claude-code",
+            "npm install -g @anthropic-ai/claude-code",
+        ),
+    ];
+
+    specs
+        .iter()
+        .map(|&(id, name, description, category, unix_cmd, win_cmd)| ToolStatus {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            category: category.to_string(),
+            installed: is_installed(id),
+            install_cmd: if cfg!(windows) { win_cmd } else { unix_cmd }.to_string(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn detects_binary_in_path() {
+        let dir = env::temp_dir().join(format!("warp-term-tools-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let bin_path = dir.join("fake-tool");
+        fs::write(&bin_path, "").unwrap();
+
+        let path_var = env::join_paths([&dir]).unwrap();
+        assert!(is_in_paths("fake-tool", &path_var));
+        assert!(!is_in_paths("missing-tool", &path_var));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_tools_returns_expected_ids() {
+        let tools = check_tools();
+        let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["starship", "zoxide", "fzf", "ollama", "claude"]);
+    }
+}

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- Concept B: Split Nucleus — Nested tiling panes (left full-height + right top/bottom) with central core -->
+  <rect x="28" y="28" width="88" height="200" rx="22" fill="#000000"/>
+  <rect x="134" y="28" width="94" height="92" rx="22" fill="#000000"/>
+  <rect x="134" y="138" width="94" height="90" rx="22" fill="#000000"/>
+  <circle cx="128" cy="128" r="30" fill="#ffffff"/>
+  <circle cx="128" cy="128" r="18" fill="#000000"/>
+</svg>

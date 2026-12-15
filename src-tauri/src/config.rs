@@ -1,0 +1,141 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+fn default_ambient_gradient() -> bool {
+    true
+}
+
+fn default_gradient_intensity() -> f32 {
+    0.45
+}
+
+fn default_window_radius() -> u32 {
+    12
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct AppConfig {
+    pub surface_style: String,
+    pub opacity: f32,
+    pub preset: String,
+    pub font_size: u32,
+    pub padding: u32,
+    pub cursor_style: String,
+    pub ai_backend: String,
+    pub ollama_model: String,
+    pub shell: Option<String>,
+    #[serde(default = "default_ambient_gradient")]
+    pub ambient_gradient: bool,
+    #[serde(default = "default_gradient_intensity")]
+    pub gradient_intensity: f32,
+    #[serde(default = "default_window_radius")]
+    pub window_radius: u32,
+    #[serde(default)]
+    pub accent_override: Option<String>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            surface_style: "glass".to_string(),
+            opacity: 0.86,
+            preset: "obsidian_glass".to_string(),
+            font_size: 14,
+            padding: 14,
+            cursor_style: "bar".to_string(),
+            ai_backend: "auto".to_string(),
+            ollama_model: "llama3.2".to_string(),
+            shell: None,
+            ambient_gradient: default_ambient_gradient(),
+            gradient_intensity: default_gradient_intensity(),
+            window_radius: default_window_radius(),
+            accent_override: None,
+            onboarding_completed: false,
+        }
+    }
+}
+
+impl AppConfig {
+    fn sanitized(mut self) -> Self {
+        self.gradient_intensity = if self.gradient_intensity.is_finite() {
+            self.gradient_intensity.clamp(0.0, 1.0)
+        } else {
+            default_gradient_intensity()
+        };
+        self.window_radius = self.window_radius.min(20);
+        self
+    }
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    let dir = dirs::config_dir().ok_or_else(|| "Unable to resolve config directory".to_string())?;
+    Ok(dir.join("warp-term").join("config.json"))
+}
+
+#[tauri::command]
+pub fn load_config() -> AppConfig {
+    let Ok(path) = config_path() else {
+        return AppConfig::default();
+    };
+    let Ok(raw) = fs::read_to_string(path) else {
+        return AppConfig::default();
+    };
+    serde_json::from_str::<AppConfig>(&raw)
+        .unwrap_or_default()
+        .sanitized()
+}
+
+#[tauri::command]
+pub fn save_config(config: AppConfig) -> Result<(), String> {
+    let config = config.sanitized();
+    let path = config_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(&config)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_json_uses_defaults() {
+        let cfg: AppConfig = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
+        assert_eq!(cfg.font_size, 16);
+        assert_eq!(cfg.preset, "obsidian_glass");
+        assert_eq!(cfg.ollama_model, "llama3.2");
+        assert!(cfg.ambient_gradient);
+        assert_eq!(cfg.gradient_intensity, 0.45);
+        assert_eq!(cfg.window_radius, 12);
+        assert_eq!(cfg.accent_override, None);
+        assert!(!cfg.onboarding_completed);
+    }
+
+    #[test]
+    fn sanitized_clamps_new_fields() {
+        let cfg = AppConfig {
+            gradient_intensity: 2.5,
+            window_radius: 42,
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(cfg.gradient_intensity, 1.0);
+        assert_eq!(cfg.window_radius, 20);
+
+        let low = AppConfig {
+            gradient_intensity: -0.5,
+            window_radius: 0,
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(low.gradient_intensity, 0.0);
+        assert_eq!(low.window_radius, 0);
+    }
+}
