@@ -372,6 +372,14 @@ export const App: React.FC = () => {
       if (!loaded.onboarding_completed) {
         setShowOnboarding(true);
       }
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          document.documentElement.classList.add("app-ready");
+          if (isTauriRuntime()) {
+            void getCurrentWindow().show();
+          }
+        });
+      });
     });
     void loadHistory().then((items) => {
       setDiskHistory(items);

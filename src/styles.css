@@ -2638,6 +2638,15 @@ label.setting-row-title {
   animation: cursorSmoothPulse 1.15s ease-in-out infinite;
 }
 
+.app-shell {
+  opacity: 0;
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+:root.app-ready .app-shell {
+  opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .xterm .xterm-cursor {
     animation: none !important;
