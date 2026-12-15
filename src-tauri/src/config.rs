@@ -95,16 +95,38 @@ pub fn load_config() -> AppConfig {
         .sanitized()
 }
 
+fn write_private_file(path: &PathBuf, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("Failed to open file: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("Failed to write file: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, content).map_err(|e| format!("Failed to write file: {e}"))
+    }
+}
+
 #[tauri::command]
 pub fn save_config(config: AppConfig) -> Result<(), String> {
     let config = config.sanitized();
     let path = config_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
-    }
     let json = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
-    fs::write(&path, json).map_err(|e| format!("Failed to write config: {e}"))
+    write_private_file(&path, &json)
 }
 
 fn sessions_path() -> Result<PathBuf, String> {
@@ -115,16 +137,20 @@ fn sessions_path() -> Result<PathBuf, String> {
 #[tauri::command]
 pub fn load_sessions() -> Option<String> {
     let path = sessions_path().ok()?;
+    let meta = fs::metadata(&path).ok()?;
+    if meta.len() > 2 * 1024 * 1024 {
+        return None;
+    }
     fs::read_to_string(path).ok()
 }
 
 #[tauri::command]
 pub fn save_sessions(json: String) -> Result<(), String> {
-    let path = sessions_path()?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+    if json.len() > 2 * 1024 * 1024 {
+        return Err("Sessions state exceeds 2 MB limit".to_string());
     }
-    fs::write(&path, json).map_err(|e| format!("Failed to write sessions: {e}"))
+    let path = sessions_path()?;
+    write_private_file(&path, &json)
 }
 
 #[cfg(test)]

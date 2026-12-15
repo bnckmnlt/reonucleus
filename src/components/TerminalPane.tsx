@@ -29,9 +29,22 @@ export function searchTerminal(
     return false;
   }
   try {
+    const searchOpts = {
+      caseSensitive: opts.caseSensitive,
+      regex: opts.regex,
+      incremental: false,
+      decorations: {
+        matchBackground: "rgba(95, 161, 243, 0.28)",
+        matchBorder: "rgba(95, 161, 243, 0.55)",
+        matchOverviewRuler: "#5fa1f3",
+        activeMatchBackground: "rgba(245, 158, 11, 0.55)",
+        activeMatchBorder: "#f59e0b",
+        activeMatchColorOverviewRuler: "#f59e0b",
+      },
+    };
     return direction === "prev"
-      ? entry.search.findPrevious(query, opts)
-      : entry.search.findNext(query, opts);
+      ? entry.search.findPrevious(query, searchOpts)
+      : entry.search.findNext(query, searchOpts);
   } catch {
     return false;
   }
