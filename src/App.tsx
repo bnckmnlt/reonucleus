@@ -164,15 +164,6 @@ function parseSavedSessions(
           ? s.activeTabId
           : validTabs[0].id;
 
-      const paneLastCmd: Record<string, string> = {};
-      if (s.paneLastCmd && typeof s.paneLastCmd === "object") {
-        for (const [k, v] of Object.entries(s.paneLastCmd)) {
-          if (typeof v === "string" && v.trim()) {
-            paneLastCmd[k] = v.trim();
-          }
-        }
-      }
-
       validSessions.push({
         id: s.id,
         name: s.name.trim(),
@@ -181,7 +172,6 @@ function parseSavedSessions(
         floatingPaneId: null,
         floatingVisible: false,
         createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
-        ...(Object.keys(paneLastCmd).length > 0 ? { paneLastCmd } : {}),
       });
     }
 
@@ -297,9 +287,6 @@ export const App: React.FC = () => {
   const [allDirs, setAllDirs] = useState<string[]>([]);
   const [filesList, setFilesList] = useState<string[]>([]);
   const [sessionCommands, setSessionCommands] = useState<string[]>([]);
-  const [pendingRestoreCmds, setPendingRestoreCmds] = useState<
-    Record<string, string>
-  >({});
 
   const saveTimerRef = useRef<number | null>(null);
   const sessionsHydratedRef = useRef(false);
@@ -396,17 +383,6 @@ export const App: React.FC = () => {
         if (restored) {
           setSessions(restored.sessions);
           setActiveSessionId(restored.activeSessionId);
-          const restoredCmds: Record<string, string> = {};
-          for (const sess of restored.sessions) {
-            if (sess.paneLastCmd) {
-              for (const [pId, cmd] of Object.entries(sess.paneLastCmd)) {
-                if (cmd.trim()) restoredCmds[pId] = cmd;
-              }
-            }
-          }
-          if (Object.keys(restoredCmds).length > 0) {
-            setPendingRestoreCmds(restoredCmds);
-          }
         }
       })
       .finally(() => {
@@ -567,35 +543,14 @@ export const App: React.FC = () => {
     };
   }, [removePaneById]);
 
-  const recordSessionCommand = useCallback(
-    (cmd: string, paneId?: string) => {
-      const clean = cmd.trim();
-      if (!clean) return;
-      setSessionCommands((prev) => [
-        clean,
-        ...prev.filter((item) => item !== clean),
-      ]);
-      const trivial = clean.toLowerCase();
-      if (
-        paneId &&
-        trivial !== "exit" &&
-        trivial !== "clear" &&
-        trivial !== "logout"
-      ) {
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id !== activeSessionId
-              ? s
-              : {
-                  ...s,
-                  paneLastCmd: { ...(s.paneLastCmd ?? {}), [paneId]: clean },
-                }
-          )
-        );
-      }
-    },
-    [activeSessionId]
-  );
+  const recordSessionCommand = useCallback((cmd: string) => {
+    const clean = cmd.trim();
+    if (!clean) return;
+    setSessionCommands((prev) => [
+      clean,
+      ...prev.filter((item) => item !== clean),
+    ]);
+  }, []);
 
   const handleUpdateConfig = useCallback((patch: Partial<AppConfig>) => {
     setConfig((prev) => {
@@ -875,30 +830,13 @@ export const App: React.FC = () => {
           ? `\x1b[200~${sanitized}\x1b[201~`
           : sanitized;
         void ptyWrite(targetPaneId, `${body}\r`);
-        recordSessionCommand(sanitized.replace(/^\x15/, ""), targetPaneId);
+        recordSessionCommand(sanitized.replace(/^\x15/, ""));
       }
       setActiveModal("none");
       setAiBarOpen(false);
       focusActiveTerminal(targetPaneId);
     },
     [targetPaneId, recordSessionCommand, focusActiveTerminal]
-  );
-
-  const handleDismissRestoreCmd = useCallback((paneId: string) => {
-    setPendingRestoreCmds((prev) => {
-      if (!(paneId in prev)) return prev;
-      const next = { ...prev };
-      delete next[paneId];
-      return next;
-    });
-  }, []);
-
-  const handleRunRestoreCmd = useCallback(
-    (paneId: string, cmd: string) => {
-      handleDismissRestoreCmd(paneId);
-      handleSendToActivePane(cmd, true);
-    },
-    [handleDismissRestoreCmd, handleSendToActivePane]
   );
 
   // Capture-phase keyboard shortcut router
@@ -1482,16 +1420,7 @@ export const App: React.FC = () => {
                             );
                           }
                         }}
-                        onCommandEntered={(cmd) =>
-                          recordSessionCommand(cmd, node.paneId)
-                        }
-                        restoreCmd={pendingRestoreCmds[node.paneId] ?? null}
-                        onRunRestoreCmd={(cmd) =>
-                          handleRunRestoreCmd(node.paneId, cmd)
-                        }
-                        onDismissRestoreCmd={() =>
-                          handleDismissRestoreCmd(node.paneId)
-                        }
+                        onCommandEntered={recordSessionCommand}
                       />
                     );
                   }
@@ -1573,18 +1502,7 @@ export const App: React.FC = () => {
                       isVisible={isSessionActive && sess.floatingVisible}
                       isSplit={false}
                       onFocus={() => setFloatingFocused(true)}
-                      onCommandEntered={(cmd) =>
-                        recordSessionCommand(cmd, sess.floatingPaneId!)
-                      }
-                      restoreCmd={
-                        pendingRestoreCmds[sess.floatingPaneId] ?? null
-                      }
-                      onRunRestoreCmd={(cmd) =>
-                        handleRunRestoreCmd(sess.floatingPaneId!, cmd)
-                      }
-                      onDismissRestoreCmd={() =>
-                        handleDismissRestoreCmd(sess.floatingPaneId!)
-                      }
+                      onCommandEntered={recordSessionCommand}
                     />
                   </div>
                 </section>

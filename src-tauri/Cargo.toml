@@ -1,6 +1,6 @@
 [package]
 name = "warp-term"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2021"
 description = "Compact, fast, cross-platform Rust + Tauri terminal with UniClipboard/Warp UI, panes, sessions, and AI"
 
