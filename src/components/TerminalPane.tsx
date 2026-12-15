@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import { THEME_PRESETS } from "../themes";
 import {
   ptyResize,
@@ -10,7 +11,36 @@ import {
 } from "../tauriBridge";
 import type { AppConfig } from "../types";
 
-const terminalRegistry = new Map<string, { term: Terminal; fit: FitAddon }>();
+const terminalRegistry = new Map<
+  string,
+  { term: Terminal; fit: FitAddon; search: SearchAddon }
+>();
+
+export function searchTerminal(
+  id: string,
+  query: string,
+  direction: "next" | "prev",
+  opts: { caseSensitive: boolean; regex: boolean }
+): boolean {
+  const entry = terminalRegistry.get(id);
+  if (!entry) return false;
+  if (!query) {
+    entry.search.clearDecorations();
+    return false;
+  }
+  try {
+    return direction === "prev"
+      ? entry.search.findPrevious(query, opts)
+      : entry.search.findNext(query, opts);
+  } catch {
+    return false;
+  }
+}
+
+export function clearTerminalSearch(id: string): void {
+  const entry = terminalRegistry.get(id);
+  entry?.search.clearDecorations();
+}
 
 export function writeToRegisteredTerminal(id: string, data: string): void {
   const entry = terminalRegistry.get(id);
@@ -130,10 +160,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     });
 
     const fitAddon = new FitAddon();
+    const searchAddon = new SearchAddon();
     term.loadAddon(fitAddon);
+    term.loadAddon(searchAddon);
     term.open(host);
 
-    terminalRegistry.set(paneId, { term, fit: fitAddon });
+    terminalRegistry.set(paneId, { term, fit: fitAddon, search: searchAddon });
 
     const syncFitAndSpawnOrResize = () => {
       if (!host.isConnected || host.clientWidth < 20 || host.clientHeight < 20) {

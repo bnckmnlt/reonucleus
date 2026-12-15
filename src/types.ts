@@ -5,7 +5,10 @@ export type ThemePresetId =
   | "nordic_frost"
   | "cyber_dusk"
   | "solid_graphite"
-  | "daylight_paper";
+  | "daylight_paper"
+  | "cloudy_mist"
+  | "one_dark"
+  | "retro_crt";
 
 export type CursorStyle = "bar" | "block" | "underline";
 
@@ -40,6 +43,7 @@ export interface AppConfig {
   window_radius: number;
   accent_override: string | null;
   onboarding_completed: boolean;
+  shortcuts: Record<string, string>;
 }
 
 export interface ToolStatus {

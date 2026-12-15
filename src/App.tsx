@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppWindow,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Layers,
   Lock,
   Minus,
   Plus,
+  Search,
   Settings,
   Sparkles,
   Square,
@@ -19,9 +22,12 @@ import { QuickOverlay } from "./components/QuickOverlay";
 import { SettingsModal } from "./components/SettingsModal";
 import {
   TerminalPane,
+  clearTerminalSearch,
   focusRegisteredTerminal,
+  searchTerminal,
   writeToRegisteredTerminal,
 } from "./components/TerminalPane";
+import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
   isTauriRuntime,
   listenPtyExit,
@@ -270,6 +276,11 @@ export const App: React.FC = () => {
     useState<SettingsSection>("appearance");
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [aiBarOpen, setAiBarOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
+  const [searchRegex, setSearchRegex] = useState(false);
+  const [searchNotFound, setSearchNotFound] = useState(false);
   const [diskHistory, setDiskHistory] = useState<string[]>([]);
   const [zoxideDirs, setZoxideDirs] = useState<string[]>([]);
   const [allDirs, setAllDirs] = useState<string[]>([]);
@@ -279,6 +290,7 @@ export const App: React.FC = () => {
   const saveTimerRef = useRef<number | null>(null);
   const sessionsHydratedRef = useRef(false);
   const sessionsSaveTimerRef = useRef<number | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -302,6 +314,52 @@ export const App: React.FC = () => {
     },
     [targetPaneId]
   );
+
+  const handleCloseSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchNotFound(false);
+    clearTerminalSearch(targetPaneId);
+    focusActiveTerminal();
+  }, [targetPaneId, focusActiveTerminal]);
+
+  const handleRunSearch = useCallback(
+    (direction: "next" | "prev", queryOverride?: string) => {
+      const q = queryOverride ?? searchQuery;
+      if (!q) {
+        clearTerminalSearch(targetPaneId);
+        setSearchNotFound(false);
+        return;
+      }
+      const found = searchTerminal(targetPaneId, q, direction, {
+        caseSensitive: searchCaseSensitive,
+        regex: searchRegex,
+      });
+      setSearchNotFound(!found);
+    },
+    [targetPaneId, searchQuery, searchCaseSensitive, searchRegex]
+  );
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+      searchInputRef.current?.select();
+    });
+  }, [searchOpen]);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    if (!searchQuery) {
+      clearTerminalSearch(targetPaneId);
+      setSearchNotFound(false);
+      return;
+    }
+    const found = searchTerminal(targetPaneId, searchQuery, "next", {
+      caseSensitive: searchCaseSensitive,
+      regex: searchRegex,
+    });
+    setSearchNotFound(!found);
+  }, [searchOpen, searchQuery, searchCaseSensitive, searchRegex, targetPaneId]);
 
   // Hydrate config and shell history on startup
   useEffect(() => {
@@ -779,14 +837,13 @@ export const App: React.FC = () => {
   // Capture-phase keyboard shortcut router
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // Ctrl+G always toggles Lock Mode
-      if (
-        e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        (e.code === "KeyG" || e.key.toLowerCase() === "g")
-      ) {
+      // Allow SettingsModal shortcut recorder to capture raw key events
+      if (document.documentElement.dataset.recordingShortcut === "true") {
+        return;
+      }
+
+      // Lock Mode toggle (default Ctrl+G)
+      if (matchesShortcut(e, getShortcut(config, "lock_mode"))) {
         e.preventDefault();
         e.stopPropagation();
         setLocked((prev) => {
@@ -794,6 +851,7 @@ export const App: React.FC = () => {
           if (next) {
             setActiveModal("none");
             setAiBarOpen(false);
+            setSearchOpen(false);
           }
           return next;
         });
@@ -844,7 +902,21 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Ctrl+P: enter Pane chord mode; Ctrl+Shift+T: enter Tab chord mode (Ctrl+T passes natively to fzf)
+      // In-terminal output search (default Ctrl+Shift+F)
+      if (matchesShortcut(e, getShortcut(config, "search_terminal"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveModal("none");
+        setAiBarOpen(false);
+        setSearchOpen(true);
+        window.requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
+        return;
+      }
+
+      // Ctrl+P: enter Pane chord mode; Ctrl+Shift+T: enter Tab chord mode
       if (
         activeModal === "none" &&
         !aiBarOpen &&
@@ -858,12 +930,6 @@ export const App: React.FC = () => {
           setKeyMode("pane");
           return;
         }
-        if (!e.shiftKey && (e.code === "KeyT" || e.key.toLowerCase() === "t")) {
-          e.preventDefault();
-          e.stopPropagation();
-          handleOpenFiles();
-          return;
-        }
         if (e.shiftKey && (e.code === "KeyT" || e.key.toLowerCase() === "t")) {
           e.preventDefault();
           e.stopPropagation();
@@ -872,32 +938,128 @@ export const App: React.FC = () => {
         }
       }
 
-      // Ctrl+R: History overlay
+      // Quick file picker (default Ctrl+T)
       if (
-        e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        (e.code === "KeyR" || e.key.toLowerCase() === "r")
+        activeModal === "none" &&
+        !aiBarOpen &&
+        matchesShortcut(e, getShortcut(config, "files"))
       ) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleOpenFiles();
+        return;
+      }
+
+      // History overlay (default Ctrl+R)
+      if (matchesShortcut(e, getShortcut(config, "history"))) {
         e.preventDefault();
         e.stopPropagation();
         handleOpenHistory();
         return;
       }
 
-      // Ctrl+O: Sessions overlay
-      if (
-        e.ctrlKey &&
-        !e.altKey &&
-        !e.metaKey &&
-        !e.shiftKey &&
-        (e.code === "KeyO" || e.key.toLowerCase() === "o")
-      ) {
+      // Sessions overlay (default Ctrl+O)
+      if (matchesShortcut(e, getShortcut(config, "sessions"))) {
         e.preventDefault();
         e.stopPropagation();
         setAiBarOpen(false);
         setActiveModal((prev) => (prev === "sessions" ? "none" : "sessions"));
+        return;
+      }
+
+      // Settings (default Alt+,)
+      if (matchesShortcut(e, getShortcut(config, "settings"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAiBarOpen(false);
+        setSettingsInitialSection("appearance");
+        setActiveModal((prev) => (prev === "settings" ? "none" : "settings"));
+        return;
+      }
+
+      // New tab (default Alt+T)
+      if (matchesShortcut(e, getShortcut(config, "new_tab"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveModal("none");
+        handleNewTab();
+        return;
+      }
+
+      // Split pane (default Alt+N; also supports Shift+Alt+N to flip axis when default)
+      const splitCombo = getShortcut(config, "split_pane");
+      if (
+        matchesShortcut(e, splitCombo) ||
+        (splitCombo === "Alt+N" && matchesShortcut(e, "Alt+Shift+N"))
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveModal("none");
+        handleSplit(e.shiftKey);
+        return;
+      }
+
+      // Close active pane (default Alt+W)
+      if (matchesShortcut(e, getShortcut(config, "close_pane"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCloseActivePane();
+        return;
+      }
+
+      // Focus previous pane (default Alt+H)
+      if (matchesShortcut(e, getShortcut(config, "focus_prev_pane"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCyclePaneFocus(-1);
+        return;
+      }
+
+      // Focus next pane (default Alt+L)
+      if (matchesShortcut(e, getShortcut(config, "focus_next_pane"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleCyclePaneFocus(1);
+        return;
+      }
+
+      // Floating scratchpad (default Alt+F)
+      if (matchesShortcut(e, getShortcut(config, "toggle_floating"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveModal("none");
+        handleToggleFloating();
+        return;
+      }
+
+      // Zoxide jump (default Alt+Z)
+      if (matchesShortcut(e, getShortcut(config, "zoxide"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleOpenZoxide();
+        return;
+      }
+
+      // Quick directory picker (default Alt+C)
+      if (matchesShortcut(e, getShortcut(config, "dirs"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleOpenDirs();
+        return;
+      }
+
+      // AI Command Bar (default Alt+A)
+      if (matchesShortcut(e, getShortcut(config, "ai_bar"))) {
+        e.preventDefault();
+        e.stopPropagation();
+        setActiveModal("none");
+        setAiBarOpen((prev) => {
+          const next = !prev;
+          if (!next) {
+            focusActiveTerminal();
+          }
+          return next;
+        });
         return;
       }
 
@@ -911,19 +1073,7 @@ export const App: React.FC = () => {
       }
 
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
-        const code = e.code;
-        const key = e.key;
-
-        if (code === "Comma" || key === ",") {
-          e.preventDefault();
-          e.stopPropagation();
-          setAiBarOpen(false);
-          setSettingsInitialSection("appearance");
-          setActiveModal((prev) => (prev === "settings" ? "none" : "settings"));
-          return;
-        }
-
-        if (key === "?" || (code === "Slash" && e.shiftKey)) {
+        if (e.key === "?" || (e.code === "Slash" && e.shiftKey)) {
           e.preventDefault();
           e.stopPropagation();
           setAiBarOpen(false);
@@ -932,90 +1082,18 @@ export const App: React.FC = () => {
           return;
         }
 
-        if (code === "KeyT" || key.toLowerCase() === "t") {
-          e.preventDefault();
-          e.stopPropagation();
-          setActiveModal("none");
-          handleNewTab();
-          return;
-        }
-
-        if (code === "KeyN" || key.toLowerCase() === "n") {
-          e.preventDefault();
-          e.stopPropagation();
-          setActiveModal("none");
-          handleSplit(e.shiftKey);
-          return;
-        }
-
-        if (code === "KeyW" || key.toLowerCase() === "w") {
-          e.preventDefault();
-          e.stopPropagation();
-          handleCloseActivePane();
-          return;
-        }
-
-        if (code === "KeyH" || key.toLowerCase() === "h") {
-          e.preventDefault();
-          e.stopPropagation();
-          handleCyclePaneFocus(-1);
-          return;
-        }
-
-        if (code === "KeyL" || key.toLowerCase() === "l") {
-          e.preventDefault();
-          e.stopPropagation();
-          handleCyclePaneFocus(1);
-          return;
-        }
-
-        if (activeModal === "none" && !aiBarOpen && key === "ArrowLeft") {
+        if (activeModal === "none" && !aiBarOpen && e.key === "ArrowLeft") {
           e.preventDefault();
           e.stopPropagation();
           handleCycleTab(-1);
           return;
         }
 
-        if (activeModal === "none" && !aiBarOpen && key === "ArrowRight") {
+        if (activeModal === "none" && !aiBarOpen && e.key === "ArrowRight") {
           e.preventDefault();
           e.stopPropagation();
           handleCycleTab(1);
           return;
-        }
-
-        if (code === "KeyF" || key.toLowerCase() === "f") {
-          e.preventDefault();
-          e.stopPropagation();
-          setActiveModal("none");
-          handleToggleFloating();
-          return;
-        }
-
-        if (code === "KeyZ" || key.toLowerCase() === "z") {
-          e.preventDefault();
-          e.stopPropagation();
-          handleOpenZoxide();
-          return;
-        }
-
-        if (code === "KeyC" || key.toLowerCase() === "c") {
-          e.preventDefault();
-          e.stopPropagation();
-          handleOpenDirs();
-          return;
-        }
-
-        if (code === "KeyA" || key.toLowerCase() === "a") {
-          e.preventDefault();
-          e.stopPropagation();
-          setActiveModal("none");
-          setAiBarOpen((prev) => {
-            const next = !prev;
-            if (!next) {
-              focusActiveTerminal();
-            }
-            return next;
-          });
         }
       }
     };
@@ -1025,6 +1103,7 @@ export const App: React.FC = () => {
       window.removeEventListener("keydown", onKeyDown, { capture: true });
     };
   }, [
+    config,
     locked,
     keyMode,
     activeModal,
@@ -1426,6 +1505,96 @@ export const App: React.FC = () => {
             </div>
           );
         })}
+
+        {searchOpen && (
+          <div
+            className={`terminal-search-bar${
+              searchNotFound && searchQuery ? " is-not-found" : ""
+            }`}
+            role="search"
+            aria-label="Search terminal output"
+          >
+            <Search
+              size={14}
+              className="terminal-search-icon"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="terminal-search-input"
+              placeholder="Find in terminal…"
+              aria-label="Search terminal output"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleCloseSearch();
+                } else if (e.key === "Enter") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleRunSearch(e.shiftKey ? "prev" : "next");
+                }
+              }}
+            />
+            <div className="terminal-search-actions">
+              <button
+                type="button"
+                className={`terminal-search-btn${
+                  searchCaseSensitive ? " is-active" : ""
+                }`}
+                aria-label="Case sensitive"
+                aria-pressed={searchCaseSensitive}
+                title="Match Case"
+                onClick={() => setSearchCaseSensitive((prev) => !prev)}
+              >
+                Aa
+              </button>
+              <button
+                type="button"
+                className={`terminal-search-btn${
+                  searchRegex ? " is-active" : ""
+                }`}
+                aria-label="Use regular expression"
+                aria-pressed={searchRegex}
+                title="Use Regular Expression"
+                onClick={() => setSearchRegex((prev) => !prev)}
+              >
+                .*
+              </button>
+              <span className="terminal-search-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="terminal-search-btn"
+                aria-label="Previous match"
+                title="Previous match (Shift+Enter)"
+                onClick={() => handleRunSearch("prev")}
+              >
+                <ChevronUp size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="terminal-search-btn"
+                aria-label="Next match"
+                title="Next match (Enter)"
+                onClick={() => handleRunSearch("next")}
+              >
+                <ChevronDown size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="terminal-search-btn"
+                aria-label="Close search"
+                title="Close (Esc)"
+                onClick={handleCloseSearch}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {aiBarOpen && (
           <AiCommandBar

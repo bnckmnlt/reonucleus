@@ -303,6 +303,147 @@
     #cfd6e2;
 }
 
+/* Theme 6: Cloudy Mist (Light) */
+:root[data-theme="cloudy_mist"] {
+  color-scheme: light;
+  --rgb-bg-base: 232, 236, 239;     /* #e8ecef */
+  --rgb-bg-elevated: 244, 246, 248; /* #f4f6f8 */
+  --rgb-bg-floating: 239, 242, 245;
+
+  --color-surface-card: rgba(244, 246, 248, 0.84);
+  --color-surface-card-hover: rgba(255, 255, 255, 0.96);
+  --color-surface-pill: rgba(30, 36, 43, 0.06);
+  --color-surface-pill-hover: rgba(30, 36, 43, 0.1);
+  --color-surface-pill-active: rgba(255, 255, 255, 0.94);
+  --color-surface-input: rgba(255, 255, 255, 0.88);
+  --color-surface-switch-off: rgba(30, 36, 43, 0.22);
+
+  --color-border-hairline: rgba(30, 36, 43, 0.11);
+  --color-border-glass: rgba(30, 36, 43, 0.16);
+  --color-border-control: rgba(30, 36, 43, 0.3);
+  --color-border-strong: rgba(30, 36, 43, 0.24);
+
+  --color-text-primary: #1e242b;
+  --color-text-secondary: #475569;
+  --color-text-muted: #64748b;
+
+  --color-accent: #3b82f6;
+  --color-accent-contrast: #ffffff;
+  --color-accent-soft: rgba(59, 130, 246, 0.13);
+  --color-focus-ring: #3b82f6;
+
+  --color-amber-bg: rgba(217, 119, 6, 0.13);
+  --color-amber-border: rgba(180, 83, 9, 0.34);
+  --color-amber-text: #92400e;
+
+  --color-danger-bg: rgba(220, 38, 38, 0.1);
+  --color-danger-border: rgba(220, 38, 38, 0.28);
+  --color-danger-text: #b91c1c;
+
+  --color-success-bg: rgba(5, 150, 105, 0.12);
+  --color-success-text: #047857;
+
+  --color-backdrop: rgba(30, 36, 43, 0.24);
+  --shadow-float: 0 18px 42px rgba(30, 36, 43, 0.15),
+    0 4px 12px rgba(30, 36, 43, 0.08);
+  --shadow-modal: 0 22px 56px rgba(30, 36, 43, 0.18),
+    0 6px 16px rgba(30, 36, 43, 0.08);
+  --shadow-thumb: 0 1px 3px rgba(30, 36, 43, 0.24);
+  --preview-wallpaper: radial-gradient(
+      circle at 20% 20%,
+      #d3e0ec 0%,
+      transparent 54%
+    ),
+    radial-gradient(circle at 82% 78%, #d7e4e8 0%, transparent 52%),
+    #c6d0d8;
+}
+
+/* Theme 7: One Dark */
+:root[data-theme="one_dark"] {
+  color-scheme: dark;
+  --rgb-bg-base: 40, 44, 52;        /* #282c34 */
+  --rgb-bg-elevated: 33, 37, 43;    /* #21252b */
+  --rgb-bg-floating: 36, 40, 48;
+
+  --color-surface-card: rgba(33, 37, 43, 0.86);
+  --color-surface-card-hover: rgba(49, 54, 65, 0.9);
+  --color-surface-pill: rgba(171, 178, 191, 0.07);
+  --color-surface-pill-hover: rgba(171, 178, 191, 0.12);
+  --color-surface-pill-active: rgba(62, 68, 81, 0.92);
+  --color-surface-input: rgba(24, 27, 32, 0.78);
+  --color-surface-switch-off: rgba(171, 178, 191, 0.22);
+
+  --color-border-hairline: rgba(171, 178, 191, 0.12);
+  --color-border-glass: rgba(171, 178, 191, 0.17);
+  --color-border-control: rgba(171, 178, 191, 0.28);
+  --color-border-strong: rgba(171, 178, 191, 0.24);
+
+  --color-text-primary: #abb2bf;
+  --color-text-secondary: #8c95a6;
+  --color-text-muted: #5c6370;
+
+  --color-accent: #61afef;
+  --color-accent-contrast: #1b1f26;
+  --color-accent-soft: rgba(97, 175, 239, 0.18);
+  --color-focus-ring: #61afef;
+
+  --color-amber-bg: rgba(229, 192, 123, 0.14);
+  --color-amber-border: rgba(229, 192, 123, 0.36);
+  --color-amber-text: #e5c07b;
+
+  --color-danger-bg: rgba(224, 108, 117, 0.14);
+  --color-danger-border: rgba(224, 108, 117, 0.36);
+  --color-danger-text: #e06c75;
+
+  --color-success-bg: rgba(152, 195, 121, 0.14);
+  --color-success-text: #98c379;
+
+  --preview-wallpaper: radial-gradient(
+      circle at 18% 20%,
+      #2c384a 0%,
+      transparent 52%
+    ),
+    radial-gradient(circle at 82% 76%, #362942 0%, transparent 50%),
+    #181b20;
+}
+
+/* Theme 8: Retro CRT */
+:root[data-theme="retro_crt"] {
+  color-scheme: dark;
+  --rgb-bg-base: 10, 15, 10;        /* #0a0f0a */
+  --rgb-bg-elevated: 16, 25, 16;    /* #101910 */
+  --rgb-bg-floating: 13, 21, 13;
+
+  --color-surface-card: rgba(16, 25, 16, 0.88);
+  --color-surface-card-hover: rgba(24, 39, 24, 0.92);
+  --color-surface-pill: rgba(51, 255, 102, 0.06);
+  --color-surface-pill-hover: rgba(51, 255, 102, 0.12);
+  --color-surface-pill-active: rgba(31, 122, 56, 0.32);
+  --color-surface-input: rgba(6, 10, 6, 0.84);
+  --color-surface-switch-off: rgba(51, 255, 102, 0.2);
+
+  --color-border-hairline: rgba(51, 255, 102, 0.14);
+  --color-border-glass: rgba(51, 255, 102, 0.22);
+  --color-border-control: rgba(51, 255, 102, 0.34);
+  --color-border-strong: rgba(51, 255, 102, 0.28);
+
+  --color-text-primary: #33ff66;
+  --color-text-secondary: #24c44e;
+  --color-text-muted: #1f7a38;
+
+  --color-accent: #00e65b;
+  --color-accent-contrast: #060a06;
+  --color-accent-soft: rgba(0, 230, 91, 0.16);
+  --color-focus-ring: #33ff66;
+
+  --preview-wallpaper: radial-gradient(
+      circle at 20% 20%,
+      #0f2b15 0%,
+      transparent 52%
+    ),
+    #040804;
+}
+
 /* ==========================================================================
    2. Base Reset & Root Surface
    ========================================================================== */
@@ -2489,4 +2630,189 @@ label.setting-row-title {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* ==========================================================================
+   In-Terminal Output Search Bar (Ctrl+Shift+F)
+   ========================================================================== */
+
+.terminal-search-bar {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: var(--z-ai-bar);
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: var(--space-1-5) var(--space-2);
+  border-radius: var(--radius-md);
+  background-color: rgb(var(--rgb-bg-elevated));
+  border: var(--border-hairline) solid var(--color-border-glass);
+  box-shadow: var(--shadow-float);
+}
+
+.terminal-search-bar.is-not-found {
+  border-color: var(--color-danger-border);
+}
+
+.terminal-search-icon {
+  color: var(--color-text-muted);
+  flex: 0 0 auto;
+}
+
+.terminal-search-input {
+  width: 210px;
+  min-width: 120px;
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.terminal-search-input:focus {
+  outline: none;
+}
+
+.terminal-search-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.terminal-search-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 var(--space-1-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+}
+
+.terminal-search-btn:hover {
+  background-color: var(--color-surface-pill-hover);
+  color: var(--color-text-primary);
+}
+
+.terminal-search-btn.is-active {
+  background-color: var(--color-accent-soft);
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.terminal-search-sep {
+  width: 1px;
+  height: 16px;
+  margin-inline: 2px;
+  background-color: var(--color-border-hairline);
+}
+
+/* ==========================================================================
+   Rebindable Shortcuts & Conflict Indicator (Settings -> Shortcuts)
+   ========================================================================== */
+
+.shortcuts-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.shortcuts-toolbar-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.shortcuts-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  height: 28px;
+  padding: 0 var(--space-2-5);
+  border-radius: var(--radius-sm);
+  border: var(--border-hairline) solid var(--color-border-control);
+  background-color: var(--color-surface-pill);
+  color: var(--color-text-primary);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.shortcuts-reset-btn:hover:not(:disabled) {
+  background-color: var(--color-surface-pill-hover);
+}
+
+.shortcuts-reset-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.shortcut-row-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.shortcut-rebind-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-sm);
+  border: var(--border-hairline) solid var(--color-border-hairline);
+  background-color: var(--color-surface-pill);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.shortcut-rebind-btn:hover {
+  border-color: var(--color-accent);
+  background-color: var(--color-surface-pill-hover);
+}
+
+.shortcut-rebind-btn.is-recording {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.shortcut-rebind-btn.has-conflict {
+  border-color: var(--color-amber-border);
+}
+
+.shortcut-recording-label {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  padding-inline: var(--space-1);
+}
+
+.shortcut-conflict-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background-color: var(--color-amber-bg);
+  border: 1px solid var(--color-amber-border);
+  color: var(--color-amber-text);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
 }

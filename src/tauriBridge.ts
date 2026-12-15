@@ -81,6 +81,18 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     typeof base.onboarding_completed === "boolean"
       ? base.onboarding_completed
       : DEFAULT_CONFIG.onboarding_completed;
+  const shortcuts: Record<string, string> = {};
+  if (
+    base.shortcuts &&
+    typeof base.shortcuts === "object" &&
+    !Array.isArray(base.shortcuts)
+  ) {
+    for (const [k, v] of Object.entries(base.shortcuts)) {
+      if (typeof k === "string" && typeof v === "string" && v.trim()) {
+        shortcuts[k] = v.trim();
+      }
+    }
+  }
   return {
     surface_style,
     opacity,
@@ -96,6 +108,7 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     window_radius,
     accent_override,
     onboarding_completed,
+    shortcuts,
   };
 }
 

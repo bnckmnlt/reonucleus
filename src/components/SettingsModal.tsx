@@ -1,15 +1,22 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   Info,
   Keyboard,
   type LucideIcon,
   Palette,
+  RotateCcw,
   Sparkles,
   Type,
   X,
 } from "lucide-react";
 import { listShells } from "../tauriBridge";
+import {
+  formatKeyEvent,
+  getShortcut,
+  type ShortcutActionId,
+} from "../shortcuts";
 import { THEME_PRESET_LIST } from "../themes";
 import { Select } from "./Select";
 import type {
@@ -51,21 +58,29 @@ const ACCENT_SWATCHES: Array<{ label: string; value: string | null }> = [
   { label: "Violet", value: "#a78bfa" },
 ];
 
+interface ShortcutRowDef {
+  id?: ShortcutActionId;
+  action: string;
+  detail: string;
+  keys?: string[];
+}
+
 const SHORTCUT_GROUPS: Array<{
   title: string;
-  rows: Array<{ action: string; detail: string; keys: string[] }>;
+  rows: ShortcutRowDef[];
 }> = [
   {
     title: "Tabs & Split Panes",
     rows: [
-      { action: "New tab", detail: "Open a shell tab in the active session", keys: ["Alt", "T"] },
-      { action: "Split active pane", detail: "Divide pane (hold Shift to flip axis)", keys: ["Alt", "N"] },
-      { action: "Close active pane", detail: "Terminate focused split, floating pane, or tab", keys: ["Alt", "W"] },
-      { action: "Focus previous / next pane", detail: "Cycle keyboard focus across split panes", keys: ["Alt", "H / L"] },
+      { id: "new_tab", action: "New tab", detail: "Open a shell tab in the active session" },
+      { id: "split_pane", action: "Split active pane", detail: "Divide pane (hold Shift to flip axis)" },
+      { id: "close_pane", action: "Close active pane", detail: "Terminate focused split, floating pane, or tab" },
+      { id: "focus_prev_pane", action: "Focus previous pane", detail: "Move keyboard focus to the previous split pane" },
+      { id: "focus_next_pane", action: "Focus next pane", detail: "Move keyboard focus to the next split pane" },
       { action: "Switch tabs", detail: "Move directly to the previous or next tab", keys: ["Alt", "← / →"] },
-      { action: "Floating scratchpad", detail: "Show or minimize the centered floating terminal", keys: ["Alt", "F"] },
-      { action: "Switch or create session", detail: "Jump between named workspaces", keys: ["Ctrl", "O"] },
-      { action: "Toggle Lock Mode", detail: "Pass all key combinations straight to the terminal", keys: ["Ctrl", "G"] },
+      { id: "toggle_floating", action: "Floating scratchpad", detail: "Show or minimize the centered floating terminal" },
+      { id: "sessions", action: "Switch or create session", detail: "Jump between named workspaces" },
+      { id: "lock_mode", action: "Toggle Lock Mode", detail: "Pass all key combinations straight to the terminal" },
     ],
   },
   {
@@ -84,19 +99,21 @@ const SHORTCUT_GROUPS: Array<{
     ],
   },
   {
-    title: "AI, History & Settings",
+    title: "AI, Search, History & Settings",
     rows: [
-      { action: "AI Command Bar", detail: "Enhance prompts, suggest shell commands, or ask AI", keys: ["Alt", "A"] },
-      { action: "Command history", detail: "Search disk and in-session shell history", keys: ["Ctrl", "R"] },
-      { action: "Settings", detail: "Open appearance, font, and AI preferences", keys: ["Alt", ","] },
+      { id: "ai_bar", action: "AI Command Bar", detail: "Enhance prompts, suggest shell commands, or ask AI" },
+      { id: "search_terminal", action: "Search terminal output", detail: "Find text or regex in the active terminal" },
+      { id: "history", action: "Command history", detail: "Search disk and in-session shell history" },
+      { id: "settings", action: "Settings", detail: "Open appearance, font, and AI preferences" },
       { action: "Shortcuts help", detail: "Jump straight to this keyboard reference", keys: ["Alt+?", "F1"] },
     ],
   },
   {
     title: "Shell & Productivity",
     rows: [
-      { action: "Zoxide interactive jump", detail: "Fuzzy directory jump overlay (zi)", keys: ["Alt", "Z"] },
-      { action: "fzf fuzzy file selector", detail: "Passed natively to shell / fzf", keys: ["Ctrl", "T"] },
+      { id: "zoxide", action: "Zoxide interactive jump", detail: "Fuzzy directory jump overlay (zi)" },
+      { id: "dirs", action: "Quick directory picker", detail: "Browse and jump to workspace directories" },
+      { id: "files", action: "Quick file picker", detail: "Fuzzy file selector overlay" },
       { action: "Clear screen", detail: "Clear terminal viewport", keys: ["Ctrl", "L"] },
       { action: "Interrupt process", detail: "Send SIGINT to running command", keys: ["Ctrl", "C"] },
       { action: "Exit / EOF", detail: "Close shell or end input stream", keys: ["Ctrl", "D"] },
@@ -117,10 +134,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
   const [shells, setShells] = useState<ShellOption[]>([
     { id: "auto", label: "Auto (System Default)", path: "" },
   ]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  const shortcutConflicts = useMemo(() => {
+    const byCombo = new Map<string, Array<{ id: ShortcutActionId; label: string }>>();
+    for (const group of SHORTCUT_GROUPS) {
+      for (const row of group.rows) {
+        if (!row.id) continue;
+        const combo = getShortcut(config, row.id).toLowerCase();
+        const list = byCombo.get(combo) ?? [];
+        list.push({ id: row.id, label: row.action });
+        byCombo.set(combo, list);
+      }
+    }
+    const conflicts = new Map<ShortcutActionId, string>();
+    for (const entries of byCombo.values()) {
+      if (entries.length > 1) {
+        for (const entry of entries) {
+          const others = entries
+            .filter((o) => o.id !== entry.id)
+            .map((o) => o.label);
+          conflicts.set(entry.id, others[0] ?? "another action");
+        }
+      }
+    }
+    return conflicts;
+  }, [config]);
+
+  useEffect(() => {
+    if (!recordingId) {
+      delete document.documentElement.dataset.recordingShortcut;
+      return;
+    }
+    document.documentElement.dataset.recordingShortcut = "true";
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingId(null);
+        return;
+      }
+      const combo = formatKeyEvent(e);
+      if (!combo) return;
+      const hasModifier = e.ctrlKey || e.altKey || e.metaKey;
+      const isFnKey = /^F([1-9]|1[0-2])$/.test(e.key);
+      if (!hasModifier && !isFnKey) return;
+      onUpdateConfig({
+        shortcuts: { ...config.shortcuts, [recordingId]: combo },
+      });
+      setRecordingId(null);
+    };
+    window.addEventListener("keydown", onCaptureKey, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onCaptureKey, { capture: true });
+      delete document.documentElement.dataset.recordingShortcut;
+    };
+  }, [recordingId, config.shortcuts, onUpdateConfig]);
 
   useEffect(() => {
     setSection(initialSection);
@@ -730,30 +803,116 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === "shortcuts" && (
               <>
+                <div className="shortcuts-toolbar">
+                  <p className="shortcuts-toolbar-hint">
+                    Click any highlighted shortcut to rebind it. Press Esc to cancel.
+                  </p>
+                  <button
+                    type="button"
+                    className="shortcuts-reset-btn"
+                    disabled={Object.keys(config.shortcuts ?? {}).length === 0}
+                    onClick={() => {
+                      setRecordingId(null);
+                      onUpdateConfig({ shortcuts: {} });
+                    }}
+                  >
+                    <RotateCcw size={13} aria-hidden="true" />
+                    <span>Reset defaults</span>
+                  </button>
+                </div>
+
                 {SHORTCUT_GROUPS.map((group) => (
                   <div key={group.title} className="setting-group">
                     <h3 className="setting-group-label">{group.title}</h3>
                     <div className="setting-card">
-                      {group.rows.map((row) => (
-                        <div key={row.action} className="setting-row">
-                          <div className="setting-row-copy">
-                            <div className="setting-row-title">{row.action}</div>
-                            <p className="setting-row-subtitle">{row.detail}</p>
+                      {group.rows.map((row) => {
+                        const isRebindable = Boolean(row.id);
+                        const isRecording = Boolean(row.id && recordingId === row.id);
+                        const conflictWith = row.id
+                          ? shortcutConflicts.get(row.id)
+                          : undefined;
+                        const displayKeys = row.id
+                          ? getShortcut(config, row.id).split("+")
+                          : (row.keys ?? []);
+
+                        return (
+                          <div key={row.action} className="setting-row">
+                            <div className="setting-row-copy">
+                              <div className="setting-row-title">{row.action}</div>
+                              <p className="setting-row-subtitle">{row.detail}</p>
+                            </div>
+                            <div className="shortcut-row-controls">
+                              {conflictWith && !isRecording && (
+                                <span
+                                  className="shortcut-conflict-badge"
+                                  role="alert"
+                                  title={`Conflicts with ${conflictWith}`}
+                                >
+                                  <AlertTriangle size={12} aria-hidden="true" />
+                                  <span>Conflicts with {conflictWith}</span>
+                                </span>
+                              )}
+                              {isRebindable && row.id ? (
+                                <button
+                                  type="button"
+                                  className={`shortcut-rebind-btn${
+                                    isRecording ? " is-recording" : ""
+                                  }${conflictWith ? " has-conflict" : ""}`}
+                                  aria-label={
+                                    isRecording
+                                      ? `Recording shortcut for ${row.action}. Press keys or Escape to cancel.`
+                                      : `Rebind ${row.action}, currently ${getShortcut(config, row.id)}`
+                                  }
+                                  aria-live="polite"
+                                  onClick={() =>
+                                    setRecordingId((prev) =>
+                                      prev === row.id ? null : row.id!
+                                    )
+                                  }
+                                >
+                                  {isRecording ? (
+                                    <span className="shortcut-recording-label">
+                                      Press keys...
+                                    </span>
+                                  ) : (
+                                    <span className="keycap-group">
+                                      {displayKeys.map((k, idx) => (
+                                        <React.Fragment key={`${k}-${idx}`}>
+                                          {idx > 0 && (
+                                            <span
+                                              className="keycap-plus"
+                                              aria-hidden="true"
+                                            >
+                                              +
+                                            </span>
+                                          )}
+                                          <kbd className="keycap">{k}</kbd>
+                                        </React.Fragment>
+                                      ))}
+                                    </span>
+                                  )}
+                                </button>
+                              ) : (
+                                <div className="keycap-group">
+                                  {displayKeys.map((k, idx) => (
+                                    <React.Fragment key={`${k}-${idx}`}>
+                                      {idx > 0 && (
+                                        <span
+                                          className="keycap-plus"
+                                          aria-hidden="true"
+                                        >
+                                          +
+                                        </span>
+                                      )}
+                                      <kbd className="keycap">{k}</kbd>
+                                    </React.Fragment>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                          <div className="keycap-group">
-                            {row.keys.map((k, idx) => (
-                              <React.Fragment key={k}>
-                                {idx > 0 && (
-                                  <span className="keycap-plus" aria-hidden="true">
-                                    +
-                                  </span>
-                                )}
-                                <kbd className="keycap">{k}</kbd>
-                              </React.Fragment>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ))}
@@ -772,7 +931,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         scratchpad, and AI
                       </p>
                     </div>
-                    <span className="version-pill">v0.1.0</span>
+                    <span className="version-pill">v0.2.0</span>
                   </div>
                   {onOpenOnboarding && (
                     <div className="setting-row">

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -36,6 +37,8 @@ pub struct AppConfig {
     pub accent_override: Option<String>,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default)]
+    pub shortcuts: HashMap<String, String>,
 }
 
 impl Default for AppConfig {
@@ -55,6 +58,7 @@ impl Default for AppConfig {
             window_radius: default_window_radius(),
             accent_override: None,
             onboarding_completed: false,
+            shortcuts: HashMap::new(),
         }
     }
 }
