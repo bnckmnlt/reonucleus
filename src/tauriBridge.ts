@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { DEFAULT_CONFIG, THEME_PRESETS } from "./themes";
+import { DEFAULT_CONFIG, FONT_FAMILY_OPTIONS, THEME_PRESETS } from "./themes";
 import type {
   AiMode,
   AiResponse,
@@ -48,6 +48,11 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
   const font_size = Number.isFinite(base.font_size)
     ? Math.min(24, Math.max(10, Math.round(base.font_size)))
     : DEFAULT_CONFIG.font_size;
+  const font_family =
+    typeof base.font_family === "string" &&
+    FONT_FAMILY_OPTIONS.some((opt) => opt.value === base.font_family)
+      ? base.font_family
+      : DEFAULT_CONFIG.font_family;
   const padding = Number.isFinite(base.padding)
     ? Math.min(36, Math.max(0, Math.round(base.padding)))
     : DEFAULT_CONFIG.padding;
@@ -98,6 +103,7 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     opacity,
     preset,
     font_size,
+    font_family,
     padding,
     cursor_style,
     ai_backend,

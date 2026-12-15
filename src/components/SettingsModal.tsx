@@ -17,7 +17,7 @@ import {
   getShortcut,
   type ShortcutActionId,
 } from "../shortcuts";
-import { THEME_PRESET_LIST } from "../themes";
+import { FONT_FAMILY_OPTIONS, THEME_PRESET_LIST } from "../themes";
 import { Select } from "./Select";
 import type {
   AiBackendId,
@@ -594,6 +594,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="setting-group">
                 <h3 className="setting-group-label">Terminal text & cursor</h3>
                 <div className="setting-card">
+                  <div className="setting-row">
+                    <div className="setting-row-copy">
+                      <label
+                        htmlFor="terminal-font-select"
+                        className="setting-row-title"
+                      >
+                        Terminal font
+                      </label>
+                      <p className="setting-row-subtitle">
+                        Nerd Font–compatible monospace face for icons & ligatures
+                      </p>
+                    </div>
+                    <Select
+                      id="terminal-font-select"
+                      value={config.font_family}
+                      ariaLabel="Terminal font"
+                      options={FONT_FAMILY_OPTIONS}
+                      onChange={(v) => onUpdateConfig({ font_family: v })}
+                    />
+                  </div>
+
                   <div className="setting-row">
                     <div className="setting-row-copy">
                       <label

@@ -2,7 +2,7 @@ import React, { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { THEME_PRESETS } from "../themes";
+import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
 import {
   ptyResize,
   ptySpawn,
@@ -150,8 +150,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       cursorStyle: config.cursor_style,
       cursorInactiveStyle: "none",
       fontSize: config.font_size,
-      fontFamily:
-        '"JetBrains Mono", "Fira Code", "Cascadia Code", "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      fontFamily: resolveTerminalFontFamily(config.font_family),
       lineHeight: 1.24,
       letterSpacing: 0,
       scrollback: 5000,
@@ -298,6 +297,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
     entry.term.options.theme = presetTheme;
     entry.term.options.fontSize = config.font_size;
+    entry.term.options.fontFamily = resolveTerminalFontFamily(config.font_family);
     entry.term.options.cursorStyle = config.cursor_style;
 
     if (isVisible && host && host.clientWidth >= 20 && host.clientHeight >= 20) {
@@ -327,6 +327,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     paneId,
     config.preset,
     config.font_size,
+    config.font_family,
     config.cursor_style,
     config.padding,
     config.shell,

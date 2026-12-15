@@ -33,6 +33,7 @@ export interface AppConfig {
   opacity: number;
   preset: ThemePresetId;
   font_size: number;
+  font_family: string;
   padding: number;
   cursor_style: CursorStyle;
   ai_backend: AiBackendId;

@@ -10,11 +10,63 @@ export interface ThemePresetMeta {
   xterm: ITheme;
 }
 
+export interface FontFamilyOption {
+  value: string;
+  label: string;
+  css: string;
+}
+
+export const FONT_FAMILY_OPTIONS: FontFamilyOption[] = [
+  {
+    value: "default",
+    label: "Default (Auto + Nerd Font fallback)",
+    css: '"JetBrains Mono", "JetBrainsMono Nerd Font", "Fira Code", "FiraCode Nerd Font", "Cascadia Code", "CaskaydiaCove Nerd Font", "MesloLGS NF", "Hack Nerd Font", "SF Mono", Menlo, Monaco, Consolas, monospace',
+  },
+  {
+    value: "jetbrains_nf",
+    label: "JetBrainsMono Nerd Font",
+    css: '"JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", monospace',
+  },
+  {
+    value: "firacode_nf",
+    label: "FiraCode Nerd Font",
+    css: '"FiraCode Nerd Font", "FiraCode NF", "Fira Code", monospace',
+  },
+  {
+    value: "cascadia_nf",
+    label: "CaskaydiaCove Nerd Font",
+    css: '"CaskaydiaCove Nerd Font", "CaskaydiaCove NF", "Cascadia Code", monospace',
+  },
+  {
+    value: "geist_nf",
+    label: "GeistMono Nerd Font",
+    css: '"GeistMono Nerd Font", "Geist Mono", "JetBrainsMono Nerd Font", monospace',
+  },
+  {
+    value: "meslo_nf",
+    label: "MesloLGS NF",
+    css: '"MesloLGS NF", "MesloLGS Nerd Font", monospace',
+  },
+  {
+    value: "hack_nf",
+    label: "Hack Nerd Font",
+    css: '"Hack Nerd Font", "Hack", monospace',
+  },
+];
+
+export function resolveTerminalFontFamily(id: string): string {
+  return (
+    FONT_FAMILY_OPTIONS.find((opt) => opt.value === id)?.css ??
+    FONT_FAMILY_OPTIONS[0].css
+  );
+}
+
 export const DEFAULT_CONFIG: AppConfig = {
   surface_style: "glass",
   opacity: 0.86,
   preset: "obsidian_glass",
   font_size: 14,
+  font_family: "default",
   padding: 14,
   cursor_style: "bar",
   ai_backend: "auto",
