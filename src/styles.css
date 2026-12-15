@@ -780,11 +780,89 @@ button {
 .terminal-pane {
   position: relative;
   display: flex;
+  flex-direction: column;
   flex: 1 1 0%;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   background: transparent;
+}
+
+.terminal-pane-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pane-restore-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  background: var(--color-surface-solid, var(--color-bg-elevated, #16181d));
+  border-bottom: 1px solid var(--color-border-hairline);
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.pane-restore-label {
+  flex-shrink: 0;
+  font-weight: 500;
+  color: var(--color-text-muted, var(--color-text-secondary));
+}
+
+.pane-restore-cmd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--color-text-primary);
+}
+
+.pane-restore-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.pane-restore-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--color-border-hairline);
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.pane-restore-btn:hover {
+  background: var(--color-surface-hover, rgba(255, 255, 255, 0.08));
+}
+
+.pane-restore-btn.is-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft, rgba(99, 102, 241, 0.16));
+  color: var(--color-text-primary);
+}
+
+.pane-restore-btn.is-dismiss {
+  width: 22px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--color-text-secondary);
+  font-size: 14px;
 }
 
 /* Split panes: 1px hairline divider between panes + 2px top accent on active */

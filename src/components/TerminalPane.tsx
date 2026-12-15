@@ -82,6 +82,9 @@ interface TerminalPaneProps {
   isSplit: boolean;
   onFocus: () => void;
   onCommandEntered: (cmd: string) => void;
+  restoreCmd?: string | null;
+  onRunRestoreCmd?: (cmd: string) => void;
+  onDismissRestoreCmd?: () => void;
 }
 
 async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
@@ -144,6 +147,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   isSplit,
   onFocus,
   onCommandEntered,
+  restoreCmd,
+  onRunRestoreCmd,
+  onDismissRestoreCmd,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const spawnedRef = useRef(false);
@@ -372,7 +378,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       className={`terminal-pane${isSplit ? " is-split" : ""}${
         isSplit && isActive ? " is-active-split" : ""
       }`}
-      style={{ padding: `${config.padding}px` }}
       onMouseDown={() => {
         if (!isActive) {
           onFocus();
@@ -380,22 +385,69 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }}
       data-pane-id={paneId}
     >
+      {restoreCmd && (
+        <div className="pane-restore-bar" role="region" aria-label="Previous command">
+          <span className="pane-restore-label">Previous:</span>
+          <code className="pane-restore-cmd" title={restoreCmd}>
+            {restoreCmd}
+          </code>
+          <div className="pane-restore-actions">
+            <button
+              type="button"
+              className="pane-restore-btn is-primary"
+              onClick={() => onRunRestoreCmd?.(restoreCmd)}
+            >
+              Run
+            </button>
+            <button
+              type="button"
+              className="pane-restore-btn"
+              onClick={() => {
+                const safeInsert = sanitizeBracketedPaste(restoreCmd)
+                  .replace(/[\r\n]+$/, "")
+                  .replace(/\r/g, "");
+                if (safeInsert) {
+                  void ptyWrite(paneId, `\x1b[200~${safeInsert}\x1b[201~`);
+                }
+                onDismissRestoreCmd?.();
+                terminalRegistry.get(paneId)?.term.focus();
+              }}
+            >
+              Insert
+            </button>
+            <button
+              type="button"
+              className="pane-restore-btn is-dismiss"
+              aria-label="Dismiss previous command"
+              title="Dismiss"
+              onClick={() => onDismissRestoreCmd?.()}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
       <div
-        ref={hostRef}
-        className="terminal-xterm-host"
-        onContextMenu={(e) => {
-          e.preventDefault();
-          const entry = terminalRegistry.get(paneId);
-          if (entry?.term.hasSelection()) {
-            void navigator.clipboard
-              .writeText(entry.term.getSelection())
-              .catch(() => {});
-            entry.term.clearSelection();
-          } else {
-            void pasteFromClipboard(paneId);
-          }
-        }}
-      />
+        className="terminal-pane-body"
+        style={{ padding: `${config.padding}px` }}
+      >
+        <div
+          ref={hostRef}
+          className="terminal-xterm-host"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const entry = terminalRegistry.get(paneId);
+            if (entry?.term.hasSelection()) {
+              void navigator.clipboard
+                .writeText(entry.term.getSelection())
+                .catch(() => {});
+              entry.term.clearSelection();
+            } else {
+              void pasteFromClipboard(paneId);
+            }
+          }}
+        />
+      </div>
     </div>
   );
 };
