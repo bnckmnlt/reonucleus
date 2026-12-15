@@ -115,6 +115,19 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         <div className="setting-row-copy">
                           <div className="setting-row-title">{tool.name}</div>
                           <p className="setting-row-subtitle">{tool.description}</p>
+                          {!tool.installed && tool.install_cmd && (
+                            <code
+                              className="inline-code"
+                              style={{
+                                display: "inline-block",
+                                marginTop: 4,
+                                fontSize: 11,
+                                wordBreak: "break-all",
+                              }}
+                            >
+                              {tool.install_cmd}
+                            </code>
+                          )}
                         </div>
                         {tool.installed ? (
                           <span className="tool-installed-badge">

@@ -67,6 +67,21 @@ fn strip_code_fences(raw: &str) -> String {
     trimmed.trim_matches('`').trim().to_string()
 }
 
+fn validate_ollama_model(model: &str) -> Result<&str, String> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return Err("Invalid Ollama model name: model cannot be empty".to_string());
+    }
+    if trimmed.starts_with('-')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '-'))
+    {
+        return Err(format!("Invalid Ollama model name: {trimmed}"));
+    }
+    Ok(trimmed)
+}
+
 fn run_backend(backend: &str, full_prompt: &str, ollama_model: &str) -> Result<String, String> {
     let output = match backend {
         "claude" => Command::new("claude")
@@ -83,11 +98,7 @@ fn run_backend(backend: &str, full_prompt: &str, ollama_model: &str) -> Result<S
             .output(),
         "agy" => Command::new("agy").args(["-p", full_prompt]).output(),
         "ollama" => {
-            let model = if ollama_model.trim().is_empty() {
-                "llama3.2"
-            } else {
-                ollama_model.trim()
-            };
+            let model = validate_ollama_model(ollama_model)?;
             Command::new("ollama")
                 .args(["run", model, full_prompt])
                 .output()
@@ -170,5 +181,22 @@ mod tests {
         assert_eq!(strip_code_fences("```\ngit status\n```"), "git status");
         assert_eq!(strip_code_fences("`pwd`"), "pwd");
         assert_eq!(strip_code_fences("  echo hi  "), "echo hi");
+    }
+
+    #[test]
+    fn validates_ollama_model_names() {
+        assert_eq!(validate_ollama_model("llama3.2"), Ok("llama3.2"));
+        assert_eq!(validate_ollama_model("  qwen2.5:7b  "), Ok("qwen2.5:7b"));
+        assert_eq!(
+            validate_ollama_model("library/llama3.2_v1-beta:latest"),
+            Ok("library/llama3.2_v1-beta:latest")
+        );
+
+        assert!(validate_ollama_model("").is_err());
+        assert!(validate_ollama_model("   ").is_err());
+        assert!(validate_ollama_model("-bad").is_err());
+        assert!(validate_ollama_model("--insecure").is_err());
+        assert!(validate_ollama_model("llama; rm -rf /").is_err());
+        assert!(validate_ollama_model("model name").is_err());
     }
 }

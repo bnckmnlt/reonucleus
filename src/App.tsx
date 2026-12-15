@@ -24,6 +24,7 @@ import {
   TerminalPane,
   clearTerminalSearch,
   focusRegisteredTerminal,
+  sanitizeBracketedPaste,
   searchTerminal,
   writeToRegisteredTerminal,
 } from "./components/TerminalPane";
@@ -820,12 +821,16 @@ export const App: React.FC = () => {
 
   const handleSendToActivePane = useCallback(
     (text: string, execute: boolean) => {
-      const clean = text.replace(/\r\n/g, "\n").replace(/[\r\n]+$/, "");
-      const body = clean.includes("\n") ? `\x1b[200~${clean}\x1b[201~` : clean;
-      const payload = execute ? `${body}\r` : body;
-      void ptyWrite(targetPaneId, payload);
-      if (execute) {
-        recordSessionCommand(clean);
+      const sanitized = sanitizeBracketedPaste(text).replace(/[\r\n]+$/, "");
+      if (!execute) {
+        const safeInsert = sanitized.replace(/\r/g, "");
+        void ptyWrite(targetPaneId, `\x1b[200~${safeInsert}\x1b[201~`);
+      } else {
+        const body = sanitized.includes("\n")
+          ? `\x1b[200~${sanitized}\x1b[201~`
+          : sanitized;
+        void ptyWrite(targetPaneId, `${body}\r`);
+        recordSessionCommand(sanitized.replace(/^\x15/, ""));
       }
       setActiveModal("none");
       setAiBarOpen(false);
@@ -1642,7 +1647,7 @@ export const App: React.FC = () => {
 
       {showOnboarding && (
         <OnboardingModal
-          onInstallCommands={(cmd) => handleSendToActivePane(cmd, true)}
+          onInstallCommands={(cmd) => handleSendToActivePane(cmd, false)}
           onComplete={() => {
             setShowOnboarding(false);
             if (!config.onboarding_completed) {
@@ -1670,8 +1675,8 @@ export const App: React.FC = () => {
           mode="dirs"
           dirs={allDirs}
           onJumpDir={(dir) => {
-            const escaped = dir.replace(/(["\\$`])/g, "\\$1");
-            handleSendToActivePane(`cd "${escaped}"`, true);
+            const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
+            handleSendToActivePane(`\x15cd -- ${quoted}`, true);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {
@@ -1686,8 +1691,8 @@ export const App: React.FC = () => {
           mode="zoxide"
           dirs={zoxideDirs}
           onJumpDir={(dir) => {
-            const escaped = dir.replace(/(["\\$`])/g, "\\$1");
-            handleSendToActivePane(`cd "${escaped}"`, true);
+            const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
+            handleSendToActivePane(`\x15cd -- ${quoted}`, true);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {

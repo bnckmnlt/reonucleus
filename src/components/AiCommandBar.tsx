@@ -312,14 +312,16 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                     <TerminalSquare size={13} aria-hidden="true" />
                     <span>Insert</span>
                   </button>
-                  <button
-                    type="button"
-                    className="primary-pill-btn"
-                    onClick={() => onRunText(response.text)}
-                  >
-                    <Play size={13} aria-hidden="true" />
-                    <span>Run</span>
-                  </button>
+                  {mode === "cmd" && (
+                    <button
+                      type="button"
+                      className="primary-pill-btn"
+                      onClick={() => onRunText(response.text)}
+                    >
+                      <Play size={13} aria-hidden="true" />
+                      <span>Run</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -97,7 +97,7 @@ pub fn load_zoxide_dirs() -> Vec<String> {
 pub fn list_files() -> Vec<String> {
     let root = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let mut results = Vec::new();
-    let mut stack = vec![(root.clone(), 0usize)];
+    let mut stack = vec![(root, 0usize)];
     let skip = [
         ".git",
         "node_modules",
@@ -125,8 +125,8 @@ pub fn list_files() -> Vec<String> {
             }
             if path.is_dir() {
                 stack.push((path, depth + 1));
-            } else if let Ok(rel) = path.strip_prefix(&root) {
-                results.push(format!("~/{}", rel.to_string_lossy()));
+            } else {
+                results.push(path.to_string_lossy().into_owned());
                 if results.len() >= 1500 {
                     break;
                 }
@@ -140,7 +140,7 @@ pub fn list_files() -> Vec<String> {
 pub fn list_dirs() -> Vec<String> {
     let root = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let mut results = Vec::new();
-    let mut stack = vec![(root.clone(), 0usize)];
+    let mut stack = vec![(root, 0usize)];
     let skip = [
         ".git",
         "node_modules",
@@ -169,11 +169,9 @@ pub fn list_dirs() -> Vec<String> {
             if skip.contains(&name_str.as_ref()) || (depth == 0 && name_str.starts_with('.')) {
                 continue;
             }
-            if let Ok(rel) = path.strip_prefix(&root) {
-                results.push(format!("~/{}", rel.to_string_lossy()));
-                if results.len() >= 1500 {
-                    break;
-                }
+            results.push(path.to_string_lossy().into_owned());
+            if results.len() >= 1500 {
+                break;
             }
             stack.push((path, depth + 1));
         }

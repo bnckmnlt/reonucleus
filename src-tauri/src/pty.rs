@@ -75,6 +75,22 @@ pub fn pty_spawn(
         }
     }
 
+    let shell_cmd = match shell
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "auto")
+    {
+        Some(requested) => {
+            let allowed = crate::tools::list_shells()
+                .into_iter()
+                .any(|opt| opt.path == requested);
+            if !allowed {
+                return Err("Unsupported shell selection".to_string());
+            }
+            requested
+        }
+        None => default_shell(),
+    };
+
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -84,10 +100,6 @@ pub fn pty_spawn(
             pixel_height: 0,
         })
         .map_err(|e| format!("openpty failed: {e}"))?;
-
-    let shell_cmd = shell
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(default_shell);
 
     let mut cmd = CommandBuilder::new(&shell_cmd);
     #[cfg(unix)]

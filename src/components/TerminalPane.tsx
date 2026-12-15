@@ -85,6 +85,13 @@ async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
   }
 }
 
+export function sanitizeBracketedPaste(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\x1b\[201~/g, "")
+    .replace(/\x9b201~/g, "");
+}
+
 async function pasteFromClipboard(paneId: string): Promise<void> {
   if (typeof navigator.clipboard?.read === "function") {
     try {
@@ -106,10 +113,11 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
   try {
     const text = await navigator.clipboard.readText();
     if (!text) return;
-    const payload = text.includes("\n")
-      ? `\x1b[200~${text}\x1b[201~`
-      : text;
-    void ptyWrite(paneId, payload);
+    const sanitized = sanitizeBracketedPaste(text)
+      .replace(/[\r\n]+$/, "")
+      .replace(/\r/g, "");
+    if (!sanitized) return;
+    void ptyWrite(paneId, `\x1b[200~${sanitized}\x1b[201~`);
   } catch {
     // Ignore clipboard permission errors
   }

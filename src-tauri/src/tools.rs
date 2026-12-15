@@ -168,15 +168,40 @@ pub fn list_shells() -> Vec<ShellOption> {
     shells
 }
 
+const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+static CLIPBOARD_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[tauri::command]
 pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("Clipboard image exceeds 20 MB limit".to_string());
+    }
+
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let path = env::temp_dir().join(format!("reonucleus-paste-{ts}.png"));
-    std::fs::write(&path, bytes).map_err(|e| format!("failed to write clipboard image: {e}"))?;
+    let pid = std::process::id();
+    let seq = CLIPBOARD_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = env::temp_dir().join(format!("reonucleus-paste-{ts}-{pid}-{seq}.png"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&path)
+        .map_err(|e| format!("failed to write clipboard image: {e}"))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("failed to write clipboard image: {e}"))?;
     Ok(path.to_string_lossy().into_owned())
 }
 
