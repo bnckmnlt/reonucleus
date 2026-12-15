@@ -9,6 +9,7 @@ import {
   Type,
   X,
 } from "lucide-react";
+import { listShells } from "../tauriBridge";
 import { THEME_PRESET_LIST } from "../themes";
 import { Select } from "./Select";
 import type {
@@ -16,6 +17,7 @@ import type {
   AppConfig,
   CursorStyle,
   SettingsSection,
+  ShellOption,
 } from "../types";
 
 interface SettingsModalProps {
@@ -115,11 +117,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const [shells, setShells] = useState<ShellOption[]>([
+    { id: "auto", label: "Auto (System Default)", path: "" },
+  ]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void listShells()
+      .then((list) => {
+        if (!cancelled && list.length > 0) {
+          setShells(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const firstBtn = dialogRef.current?.querySelector<HTMLElement>(
@@ -682,28 +701,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <div className="setting-row">
                       <div className="setting-row-copy">
                         <label
-                          htmlFor="custom-shell-input"
+                          htmlFor="default-shell-select"
                           className="setting-row-title"
                         >
-                          Custom shell binary
+                          Default shell
                         </label>
                         <p className="setting-row-subtitle">
-                          Leave empty to use your system default $SHELL
+                          Auto-detected shells on your system (takes effect on new tabs/panes)
                         </p>
                       </div>
-                      <input
-                        id="custom-shell-input"
-                        name="shell"
-                        type="text"
-                        autoComplete="off"
-                        spellCheck={false}
-                        className="setting-input"
-                        placeholder="/bin/bash"
+                      <Select
+                        id="default-shell-select"
                         value={config.shell ?? ""}
-                        onChange={(e) =>
-                          onUpdateConfig({
-                            shell: e.target.value.trim() || null,
-                          })
+                        ariaLabel="Default shell"
+                        options={shells.map((s) => ({
+                          value: s.path,
+                          label: s.label,
+                        }))}
+                        onChange={(val) =>
+                          onUpdateConfig({ shell: val ? val : null })
                         }
                       />
                     </div>

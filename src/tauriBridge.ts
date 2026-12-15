@@ -7,6 +7,7 @@ import type {
   AppConfig,
   PtyExitPayload,
   PtyOutputPayload,
+  ShellOption,
   ToolStatus,
 } from "./types";
 
@@ -167,6 +168,18 @@ export async function checkTools(): Promise<ToolStatus[]> {
       installed: false,
       install_cmd: "npm install -g @anthropic-ai/claude-code",
     },
+  ];
+}
+
+export async function listShells(): Promise<ShellOption[]> {
+  if (isTauriRuntime()) {
+    return invoke<ShellOption[]>("list_shells");
+  }
+  return [
+    { id: "auto", label: "Auto (System Default)", path: "" },
+    { id: "bash", label: "Bash (/bin/bash)", path: "/bin/bash" },
+    { id: "zsh", label: "Zsh (/bin/zsh)", path: "/bin/zsh" },
+    { id: "pwsh", label: "PowerShell (pwsh)", path: "pwsh" },
   ];
 }
 

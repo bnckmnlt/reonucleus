@@ -51,6 +51,12 @@ export interface ToolStatus {
   install_cmd: string;
 }
 
+export interface ShellOption {
+  id: string;
+  label: string;
+  path: string;
+}
+
 export interface AiResponse {
   text: string;
   is_error: boolean;

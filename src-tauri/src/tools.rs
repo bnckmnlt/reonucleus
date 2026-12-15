@@ -90,6 +90,84 @@ pub fn check_tools() -> Vec<ToolStatus> {
         .collect()
 }
 
+#[derive(Serialize, Clone)]
+pub struct ShellOption {
+    pub id: String,
+    pub label: String,
+    pub path: String,
+}
+
+#[tauri::command]
+pub fn list_shells() -> Vec<ShellOption> {
+    let mut shells = vec![ShellOption {
+        id: "auto".to_string(),
+        label: "Auto (System Default)".to_string(),
+        path: String::new(),
+    }];
+
+    #[cfg(windows)]
+    {
+        if is_installed("pwsh") {
+            shells.push(ShellOption {
+                id: "pwsh".to_string(),
+                label: "PowerShell 7 (pwsh)".to_string(),
+                path: "pwsh.exe".to_string(),
+            });
+        }
+        shells.push(ShellOption {
+            id: "powershell".to_string(),
+            label: "Windows PowerShell".to_string(),
+            path: "powershell.exe".to_string(),
+        });
+        for git_bash in [
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files (x86)\Git\bin\bash.exe",
+        ] {
+            if std::path::Path::new(git_bash).is_file() {
+                shells.push(ShellOption {
+                    id: "git-bash".to_string(),
+                    label: "Git Bash".to_string(),
+                    path: git_bash.to_string(),
+                });
+                break;
+            }
+        }
+        if is_installed("wsl") {
+            shells.push(ShellOption {
+                id: "wsl".to_string(),
+                label: "WSL (Linux)".to_string(),
+                path: "wsl.exe".to_string(),
+            });
+        }
+        shells.push(ShellOption {
+            id: "cmd".to_string(),
+            label: "Command Prompt (cmd)".to_string(),
+            path: "cmd.exe".to_string(),
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        for &(id, label, bin) in &[
+            ("bash", "Bash", "bash"),
+            ("zsh", "Zsh", "zsh"),
+            ("fish", "Fish", "fish"),
+            ("nu", "Nushell", "nu"),
+            ("sh", "POSIX sh", "sh"),
+        ] {
+            if is_installed(bin) {
+                shells.push(ShellOption {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    path: bin.to_string(),
+                });
+            }
+        }
+    }
+
+    shells
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
