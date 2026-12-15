@@ -171,6 +171,15 @@ export async function checkTools(): Promise<ToolStatus[]> {
   ];
 }
 
+export async function saveClipboardImage(
+  bytes: number[]
+): Promise<string | null> {
+  if (isTauriRuntime()) {
+    return invoke<string>("save_clipboard_image", { bytes });
+  }
+  return null;
+}
+
 export async function listShells(): Promise<ShellOption[]> {
   if (isTauriRuntime()) {
     return invoke<ShellOption[]>("list_shells");

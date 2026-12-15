@@ -165,6 +165,7 @@ fn main() {
             config::save_config,
             tools::check_tools,
             tools::list_shells,
+            tools::save_clipboard_image,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

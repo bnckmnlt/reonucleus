@@ -168,6 +168,18 @@ pub fn list_shells() -> Vec<ShellOption> {
     shells
 }
 
+#[tauri::command]
+pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = env::temp_dir().join(format!("reonucleus-paste-{ts}.png"));
+    std::fs::write(&path, bytes).map_err(|e| format!("failed to write clipboard image: {e}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

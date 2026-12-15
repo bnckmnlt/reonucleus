@@ -702,7 +702,7 @@ button {
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-lg);
-  background-color: rgba(var(--rgb-bg-floating), 0.84);
+  background-color: rgba(var(--rgb-bg-floating), var(--app-opacity));
   backdrop-filter: var(--blur-float);
   -webkit-backdrop-filter: var(--blur-float);
   border: var(--border-hairline) solid var(--color-border-glass);

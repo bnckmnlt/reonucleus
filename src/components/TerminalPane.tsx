@@ -2,7 +2,12 @@ import React, { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { THEME_PRESETS } from "../themes";
-import { ptyResize, ptySpawn, ptyWrite } from "../tauriBridge";
+import {
+  ptyResize,
+  ptySpawn,
+  ptyWrite,
+  saveClipboardImage,
+} from "../tauriBridge";
 import type { AppConfig } from "../types";
 
 const terminalRegistry = new Map<string, { term: Terminal; fit: FitAddon }>();
@@ -34,6 +39,50 @@ interface TerminalPaneProps {
   isSplit: boolean;
   onFocus: () => void;
   onCommandEntered: (cmd: string) => void;
+}
+
+async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
+  try {
+    const buf = await blob.arrayBuffer();
+    const bytes = Array.from(new Uint8Array(buf));
+    const path = await saveClipboardImage(bytes);
+    if (!path) return false;
+    const formatted = path.includes(" ") ? `"${path}"` : path;
+    void ptyWrite(paneId, formatted);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function pasteFromClipboard(paneId: string): Promise<void> {
+  if (typeof navigator.clipboard?.read === "function") {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          if (await pasteImageBlob(paneId, blob)) {
+            return;
+          }
+        }
+      }
+    } catch {
+      // Fall through to text clipboard read
+    }
+  }
+
+  try {
+    const text = await navigator.clipboard.readText();
+    if (!text) return;
+    const payload = text.includes("\n")
+      ? `\x1b[200~${text}\x1b[201~`
+      : text;
+    void ptyWrite(paneId, payload);
+  } catch {
+    // Ignore clipboard permission errors
+  }
 }
 
 export const TerminalPane: React.FC<TerminalPaneProps> = ({
@@ -118,19 +167,6 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
     });
 
-    const pasteClipboard = () => {
-      void navigator.clipboard
-        .readText()
-        .then((text) => {
-          if (!text) return;
-          const payload = text.includes("\n")
-            ? `\x1b[200~${text}\x1b[201~`
-            : text;
-          void ptyWrite(paneId, payload);
-        })
-        .catch(() => {});
-    };
-
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       const key = e.key.toLowerCase();
@@ -142,11 +178,28 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         return true;
       }
       if (e.ctrlKey && !e.altKey && !e.metaKey && key === "v") {
-        pasteClipboard();
+        void pasteFromClipboard(paneId);
         return false;
       }
       return true;
     });
+
+    const handleDomPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void pasteImageBlob(paneId, file);
+            return;
+          }
+        }
+      }
+    };
+    host.addEventListener("paste", handleDomPaste);
 
     const dataDisposable = term.onData((data) => {
       void ptyWrite(paneId, data);
@@ -194,6 +247,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         window.cancelAnimationFrame(resizeRafId);
       }
       observer.disconnect();
+      host.removeEventListener("paste", handleDomPaste);
       textarea?.removeEventListener("focus", handleTextareaFocus);
       dataDisposable.dispose();
       terminalRegistry.delete(paneId);
@@ -284,16 +338,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               .catch(() => {});
             entry.term.clearSelection();
           } else {
-            void navigator.clipboard
-              .readText()
-              .then((text) => {
-                if (!text) return;
-                const payload = text.includes("\n")
-                  ? `\x1b[200~${text}\x1b[201~`
-                  : text;
-                void ptyWrite(paneId, payload);
-              })
-              .catch(() => {});
+            void pasteFromClipboard(paneId);
           }
         }}
       />
