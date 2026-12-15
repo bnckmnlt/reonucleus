@@ -15,17 +15,16 @@ fn find_in_path(bin: &str) -> bool {
         return false;
     };
     std::env::split_paths(&paths).any(|dir| {
-        if dir.join(bin).is_file() {
-            return true;
-        }
         #[cfg(windows)]
         {
-            if dir.join(format!("{bin}.exe")).is_file() || dir.join(format!("{bin}.cmd")).is_file()
-            {
-                return true;
-            }
+            dir.join(bin).is_file()
+                || dir.join(format!("{bin}.exe")).is_file()
+                || dir.join(format!("{bin}.cmd")).is_file()
         }
-        false
+        #[cfg(not(windows))]
+        {
+            dir.join(bin).is_file()
+        }
     })
 }
 
