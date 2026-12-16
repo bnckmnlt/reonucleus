@@ -98,6 +98,10 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
       }
     }
   }
+  const tui_mouse_selection =
+    typeof raw?.tui_mouse_selection === "boolean"
+      ? raw.tui_mouse_selection
+      : true;
   return {
     surface_style,
     opacity,
@@ -115,6 +119,7 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     accent_override,
     onboarding_completed,
     shortcuts,
+    tui_mouse_selection,
   };
 }
 
@@ -221,6 +226,60 @@ export async function saveClipboardImage(
     return invoke<string>("save_clipboard_image", { bytes });
   }
   return null;
+}
+
+export async function copyTextToClipboard(text: string): Promise<void> {
+  if (!text) return;
+  if (isTauriRuntime()) {
+    try {
+      await invoke("clipboard_write_text", { text });
+    } catch {
+      // Continue to web clipboard fallbacks
+    }
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+  } catch {
+    // Fall back to execCommand copy
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    ta.style.pointerEvents = "none";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+  } catch {
+    // Ignore fallback copy errors
+  }
+}
+
+export async function readTextFromClipboard(): Promise<string> {
+  try {
+    if (navigator.clipboard?.readText) {
+      const text = await navigator.clipboard.readText();
+      if (text) return text;
+    }
+  } catch {
+    // Fall through to Tauri clipboard read
+  }
+  if (isTauriRuntime()) {
+    try {
+      return (await invoke<string>("clipboard_read_text")) ?? "";
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }
 
 export async function listShells(): Promise<ShellOption[]> {

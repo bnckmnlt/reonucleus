@@ -721,6 +721,34 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       })}
                     </div>
                   </div>
+
+                  <div className="setting-row">
+                    <div className="setting-row-copy">
+                      <label
+                        htmlFor="tui-mouse-selection-switch"
+                        className="setting-row-title"
+                      >
+                        Mouse selection in CLI apps
+                      </label>
+                      <p className="setting-row-subtitle">
+                        Drag to select text inside TUI apps like Claude, Agy, and Codex (Shift+Click for TUI clicks)
+                      </p>
+                    </div>
+                    <button
+                      id="tui-mouse-selection-switch"
+                      type="button"
+                      role="switch"
+                      aria-checked={config.tui_mouse_selection}
+                      className={`pill-switch${config.tui_mouse_selection ? " is-on" : ""}`}
+                      onClick={() =>
+                        onUpdateConfig({
+                          tui_mouse_selection: !config.tui_mouse_selection,
+                        })
+                      }
+                    >
+                      <span className="pill-switch-thumb" aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -952,7 +980,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         scratchpad, and AI
                       </p>
                     </div>
-                    <span className="version-pill">v0.2.8</span>
+                    <span className="version-pill">v0.2.9</span>
                   </div>
                   {onOpenOnboarding && (
                     <div className="setting-row">

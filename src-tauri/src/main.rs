@@ -168,6 +168,8 @@ fn main() {
             tools::check_tools,
             tools::list_shells,
             tools::save_clipboard_image,
+            tools::clipboard_write_text,
+            tools::clipboard_read_text,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

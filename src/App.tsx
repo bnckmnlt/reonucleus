@@ -20,16 +20,23 @@ import { AiCommandBar } from "./components/AiCommandBar";
 import { OnboardingModal } from "./components/OnboardingModal";
 import { QuickOverlay } from "./components/QuickOverlay";
 import { SettingsModal } from "./components/SettingsModal";
+import { TerminalContextMenu } from "./components/TerminalContextMenu";
 import {
   TerminalPane,
   clearTerminalSearch,
+  clearTerminalViewport,
   focusRegisteredTerminal,
+  getTerminalSelection,
+  getVisibleTerminalText,
+  pasteIntoTerminal,
   sanitizeBracketedPaste,
   searchTerminal,
+  selectAllTerminal,
   writeToRegisteredTerminal,
 } from "./components/TerminalPane";
 import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
+  copyTextToClipboard,
   isTauriRuntime,
   listenPtyExit,
   listenPtyOutput,
@@ -47,6 +54,7 @@ import {
 import { DEFAULT_CONFIG } from "./themes";
 import type {
   ActiveModal,
+  AiMode,
   AppConfig,
   SettingsSection,
   SplitDirection,
@@ -277,6 +285,18 @@ export const App: React.FC = () => {
     useState<SettingsSection>("appearance");
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [aiBarOpen, setAiBarOpen] = useState(false);
+  const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(
+    undefined
+  );
+  const [aiInitialMode, setAiInitialMode] = useState<AiMode | undefined>(
+    undefined
+  );
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    paneId: string;
+    selection: string;
+  } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
@@ -820,6 +840,35 @@ export const App: React.FC = () => {
     setActiveModal((prev) => (prev === "files" ? "none" : "files"));
   }, []);
 
+  const handleOpenContextMenu = useCallback(
+    (x: number, y: number, paneId: string) => {
+      const selection = getTerminalSelection(paneId);
+      setContextMenu({ x, y, paneId, selection });
+    },
+    []
+  );
+
+  const handleToggleAiBar = useCallback(() => {
+    setActiveModal("none");
+    setContextMenu(null);
+    if (aiBarOpen) {
+      setAiBarOpen(false);
+      setAiInitialPrompt(undefined);
+      setAiInitialMode(undefined);
+      focusActiveTerminal();
+      return;
+    }
+    const sel = getTerminalSelection(targetPaneId).trim();
+    if (sel) {
+      setAiInitialPrompt(sel);
+      setAiInitialMode("enhance");
+    } else {
+      setAiInitialPrompt(undefined);
+      setAiInitialMode(undefined);
+    }
+    setAiBarOpen(true);
+  }, [aiBarOpen, targetPaneId, focusActiveTerminal]);
+
   const handleSendToActivePane = useCallback(
     (text: string, execute: boolean) => {
       const sanitized = sanitizeBracketedPaste(text).replace(/[\r\n]+$/, "");
@@ -835,6 +884,8 @@ export const App: React.FC = () => {
       }
       setActiveModal("none");
       setAiBarOpen(false);
+      setAiInitialPrompt(undefined);
+      setAiInitialMode(undefined);
       focusActiveTerminal(targetPaneId);
     },
     [targetPaneId, recordSessionCommand, focusActiveTerminal]
@@ -858,6 +909,7 @@ export const App: React.FC = () => {
             setActiveModal("none");
             setAiBarOpen(false);
             setSearchOpen(false);
+            setContextMenu(null);
           }
           return next;
         });
@@ -1058,14 +1110,7 @@ export const App: React.FC = () => {
       if (matchesShortcut(e, getShortcut(config, "ai_bar"))) {
         e.preventDefault();
         e.stopPropagation();
-        setActiveModal("none");
-        setAiBarOpen((prev) => {
-          const next = !prev;
-          if (!next) {
-            focusActiveTerminal();
-          }
-          return next;
-        });
+        handleToggleAiBar();
         return;
       }
 
@@ -1128,6 +1173,7 @@ export const App: React.FC = () => {
     handleCycleTab,
     handleJumpToTab,
     handleToggleFloating,
+    handleToggleAiBar,
   ]);
 
   const hasMinimizedFloating =
@@ -1311,10 +1357,7 @@ export const App: React.FC = () => {
             type="button"
             className={`topbar-util-btn${aiBarOpen ? " is-active" : ""}`}
             title="AI Command Bar (Alt+A)"
-            onClick={() => {
-              setActiveModal("none");
-              setAiBarOpen((prev) => !prev);
-            }}
+            onClick={handleToggleAiBar}
           >
             <Sparkles size={14} aria-hidden="true" />
             <span className="topbar-util-label">AI</span>
@@ -1422,6 +1465,7 @@ export const App: React.FC = () => {
                           }
                         }}
                         onCommandEntered={recordSessionCommand}
+                        onOpenContextMenu={handleOpenContextMenu}
                       />
                     );
                   }
@@ -1504,6 +1548,7 @@ export const App: React.FC = () => {
                       isSplit={false}
                       onFocus={() => setFloatingFocused(true)}
                       onCommandEntered={recordSessionCommand}
+                      onOpenContextMenu={handleOpenContextMenu}
                     />
                   </div>
                 </section>
@@ -1606,6 +1651,8 @@ export const App: React.FC = () => {
           <AiCommandBar
             backend={config.ai_backend}
             ollamaModel={config.ollama_model}
+            initialPrompt={aiInitialPrompt}
+            initialMode={aiInitialMode}
             onChangeBackend={(nextBackend) =>
               handleUpdateConfig({ ai_backend: nextBackend })
             }
@@ -1613,6 +1660,8 @@ export const App: React.FC = () => {
             onRunText={(text) => handleSendToActivePane(text, true)}
             onClose={() => {
               setAiBarOpen(false);
+              setAiInitialPrompt(undefined);
+              setAiInitialMode(undefined);
               focusActiveTerminal();
             }}
           />
@@ -1751,6 +1800,87 @@ export const App: React.FC = () => {
           onClose={() => {
             setActiveModal("none");
             focusActiveTerminal();
+          }}
+        />
+      )}
+      {contextMenu && (
+        <TerminalContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          hasSelection={contextMenu.selection.length > 0}
+          tuiMouseSelection={config.tui_mouse_selection}
+          onCopy={() => {
+            const { selection, paneId } = contextMenu;
+            setContextMenu(null);
+            void copyTextToClipboard(selection);
+            focusActiveTerminal(paneId);
+          }}
+          onPaste={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            void pasteIntoTerminal(paneId);
+            focusActiveTerminal(paneId);
+          }}
+          onEnhanceInAi={() => {
+            const { selection } = contextMenu;
+            setContextMenu(null);
+            setActiveModal("none");
+            setAiInitialPrompt(selection);
+            setAiInitialMode("enhance");
+            setAiBarOpen(true);
+          }}
+          onCopyVisibleScreen={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            const visible = getVisibleTerminalText(paneId);
+            void copyTextToClipboard(visible);
+            focusActiveTerminal(paneId);
+          }}
+          onSelectAll={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            selectAllTerminal(paneId);
+          }}
+          onToggleTuiMouseSelection={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            handleUpdateConfig({
+              tui_mouse_selection: !config.tui_mouse_selection,
+            });
+            focusActiveTerminal(paneId);
+          }}
+          onFind={() => {
+            setContextMenu(null);
+            setActiveModal("none");
+            setAiBarOpen(false);
+            setSearchOpen(true);
+            window.requestAnimationFrame(() => {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            });
+          }}
+          onSplitRight={() => {
+            setContextMenu(null);
+            handleSplit(false, "horizontal");
+          }}
+          onSplitDown={() => {
+            setContextMenu(null);
+            handleSplit(true, "vertical");
+          }}
+          onClearTerminal={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            clearTerminalViewport(paneId);
+            focusActiveTerminal(paneId);
+          }}
+          onClosePane={() => {
+            setContextMenu(null);
+            handleCloseActivePane();
+          }}
+          onClose={() => {
+            const paneId = contextMenu.paneId;
+            setContextMenu(null);
+            focusActiveTerminal(paneId);
           }}
         />
       )}

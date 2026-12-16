@@ -4,9 +4,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
 import {
+  copyTextToClipboard,
   ptyResize,
   ptySpawn,
   ptyWrite,
+  readTextFromClipboard,
   saveClipboardImage,
 } from "../tauriBridge";
 import type { AppConfig } from "../types";
@@ -74,6 +76,41 @@ export function focusRegisteredTerminal(id: string): void {
   }
 }
 
+export function getTerminalSelection(id: string): string {
+  const entry = terminalRegistry.get(id);
+  return entry?.term.getSelection() ?? "";
+}
+
+export function selectAllTerminal(id: string): void {
+  const entry = terminalRegistry.get(id);
+  entry?.term.selectAll();
+}
+
+export function clearTerminalViewport(id: string): void {
+  const entry = terminalRegistry.get(id);
+  entry?.term.clear();
+}
+
+export function getVisibleTerminalText(id: string): string {
+  const entry = terminalRegistry.get(id);
+  if (!entry) return "";
+  const { term } = entry;
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  for (let row = 0; row < term.rows; row += 1) {
+    const y = buf.viewportY + row;
+    lines.push(buf.getLine(y)?.translateToString(true) ?? "");
+  }
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") {
+    lines.pop();
+  }
+  return lines.join("\n");
+}
+
+export function pasteIntoTerminal(id: string): Promise<void> {
+  return pasteFromClipboard(id);
+}
+
 interface TerminalPaneProps {
   paneId: string;
   config: AppConfig;
@@ -82,6 +119,7 @@ interface TerminalPaneProps {
   isSplit: boolean;
   onFocus: () => void;
   onCommandEntered: (cmd: string) => void;
+  onOpenContextMenu: (x: number, y: number, paneId: string) => void;
 }
 
 async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
@@ -124,7 +162,7 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
   }
 
   try {
-    const text = await navigator.clipboard.readText();
+    const text = await readTextFromClipboard();
     if (!text) return;
     const sanitized = sanitizeBracketedPaste(text)
       .replace(/[\r\n]+$/, "")
@@ -144,6 +182,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   isSplit,
   onFocus,
   onCommandEntered,
+  onOpenContextMenu,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const spawnedRef = useRef(false);
@@ -152,10 +191,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const onFocusRef = useRef(onFocus);
   const onCommandEnteredRef = useRef(onCommandEntered);
   const shellRef = useRef(config.shell);
+  const tuiMouseSelectionRef = useRef(config.tui_mouse_selection);
 
   onFocusRef.current = onFocus;
   onCommandEnteredRef.current = onCommandEntered;
   shellRef.current = config.shell;
+  tuiMouseSelectionRef.current = config.tui_mouse_selection;
 
   useEffect(() => {
     const host = hostRef.current;
@@ -224,7 +265,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       const key = e.key.toLowerCase();
       if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === "c") {
         if (term.hasSelection()) {
-          void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          void copyTextToClipboard(term.getSelection());
           return false;
         }
         return true;
@@ -252,6 +293,24 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
     };
     host.addEventListener("paste", handleDomPaste);
+
+    const handleMouseCapture = (e: MouseEvent) => {
+      if (e.button === 2 && !e.shiftKey) {
+        // Keep xterm.js from clearing selection or sending right-click VT sequences to TUI apps
+        e.stopPropagation();
+        return;
+      }
+      if (e.button === 0 && tuiMouseSelectionRef.current && term.modes.mouseTrackingMode !== "none") {
+        // Flip shiftKey so xterm.js forces selection on normal drag inside mouse-reporting TUIs
+        const origShift = e.shiftKey;
+        Object.defineProperty(e, "shiftKey", {
+          get: () => !origShift,
+          configurable: true,
+        });
+      }
+    };
+    host.addEventListener("mousedown", handleMouseCapture, true);
+    host.addEventListener("mouseup", handleMouseCapture, true);
 
     const dataDisposable = term.onData((data) => {
       void ptyWrite(paneId, data);
@@ -300,6 +359,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       }
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste);
+      host.removeEventListener("mousedown", handleMouseCapture, true);
+      host.removeEventListener("mouseup", handleMouseCapture, true);
       textarea?.removeEventListener("focus", handleTextareaFocus);
       dataDisposable.dispose();
       terminalRegistry.delete(paneId);
@@ -387,16 +448,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           ref={hostRef}
           className="terminal-xterm-host"
           onContextMenu={(e) => {
+            if (e.shiftKey) return;
             e.preventDefault();
-            const entry = terminalRegistry.get(paneId);
-            if (entry?.term.hasSelection()) {
-              void navigator.clipboard
-                .writeText(entry.term.getSelection())
-                .catch(() => {});
-              entry.term.clearSelection();
-            } else {
-              void pasteFromClipboard(paneId);
-            }
+            e.stopPropagation();
+            onFocus();
+            onOpenContextMenu(e.clientX, e.clientY, paneId);
           }}
         />
       </div>

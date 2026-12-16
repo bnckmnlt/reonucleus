@@ -10,7 +10,7 @@ import {
   TerminalSquare,
   X,
 } from "lucide-react";
-import { aiQuery } from "../tauriBridge";
+import { aiQuery, copyTextToClipboard } from "../tauriBridge";
 import type { AiBackendId, AiMode, AiResponse } from "../types";
 import { Select } from "./Select";
 
@@ -24,6 +24,8 @@ const AI_BACKEND_OPTIONS = [
 interface AiCommandBarProps {
   backend: AiBackendId;
   ollamaModel: string;
+  initialPrompt?: string;
+  initialMode?: AiMode;
   onChangeBackend: (backend: AiBackendId) => void;
   onInsertText: (text: string) => void;
   onRunText: (text: string) => void;
@@ -55,24 +57,49 @@ const MODE_TABS: Array<{
 export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   backend,
   ollamaModel,
+  initialPrompt,
+  initialMode,
   onChangeBackend,
   onInsertText,
   onRunText,
   onClose,
 }) => {
-  const [mode, setMode] = useState<AiMode>("cmd");
-  const [prompt, setPrompt] = useState("");
+  const [mode, setMode] = useState<AiMode>(initialMode ?? "cmd");
+  const [prompt, setPrompt] = useState(initialPrompt ?? "");
   const [validationError, setValidationError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [liveMs, setLiveMs] = useState(0);
   const [response, setResponse] = useState<AiResponse | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
   }, []);
+
+  useEffect(() => {
+    if (initialMode !== undefined) {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialPrompt !== undefined) {
+      setPrompt(initialPrompt);
+      setValidationError(null);
+      window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+    }
+  }, [initialPrompt]);
+
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 88)}px`;
+  }, [prompt]);
 
   useEffect(() => {
     if (!loading) return;
@@ -125,7 +152,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   const handleCopy = async () => {
     if (!response || response.is_error) return;
     try {
-      await navigator.clipboard.writeText(response.text);
+      await copyTextToClipboard(response.text);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -212,11 +239,11 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
             <label htmlFor="ai-prompt-input" className="sr-only">
               {activeModeMeta.label}
             </label>
-            <input
+            <textarea
               ref={inputRef}
               id="ai-prompt-input"
               name="ai_prompt"
-              type="text"
+              rows={1}
               autoComplete="off"
               aria-invalid={validationError ? "true" : undefined}
               aria-describedby={
@@ -228,6 +255,12 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
               onChange={(e) => {
                 setPrompt(e.target.value);
                 if (validationError) setValidationError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
               }}
             />
 

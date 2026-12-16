@@ -78,6 +78,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   accent_override: null,
   onboarding_completed: false,
   shortcuts: {},
+  tui_mouse_selection: true,
 };
 
 export const THEME_PRESETS: Record<ThemePresetId, ThemePresetMeta> = {

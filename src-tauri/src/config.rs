@@ -15,6 +15,10 @@ fn default_window_radius() -> u32 {
     12
 }
 
+fn default_tui_mouse_selection() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
@@ -40,6 +44,8 @@ pub struct AppConfig {
     pub onboarding_completed: bool,
     #[serde(default)]
     pub shortcuts: HashMap<String, String>,
+    #[serde(default = "default_tui_mouse_selection")]
+    pub tui_mouse_selection: bool,
 }
 
 impl Default for AppConfig {
@@ -61,6 +67,7 @@ impl Default for AppConfig {
             accent_override: None,
             onboarding_completed: false,
             shortcuts: HashMap::new(),
+            tui_mouse_selection: true,
         }
     }
 }
@@ -168,6 +175,7 @@ mod tests {
         assert_eq!(cfg.window_radius, 12);
         assert_eq!(cfg.accent_override, None);
         assert!(!cfg.onboarding_completed);
+        assert!(cfg.tui_mouse_selection);
     }
 
     #[test]

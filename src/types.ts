@@ -45,6 +45,7 @@ export interface AppConfig {
   accent_override: string | null;
   onboarding_completed: boolean;
   shortcuts: Record<string, string>;
+  tui_mouse_selection: boolean;
 }
 
 export interface ToolStatus {

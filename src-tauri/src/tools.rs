@@ -169,6 +169,7 @@ pub fn list_shells() -> Vec<ShellOption> {
 }
 
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 5 * 1024 * 1024;
 static CLIPBOARD_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[tauri::command]
@@ -205,6 +206,108 @@ pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+fn run_clipboard_write(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Failed to start clipboard command".to_string())?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|_| "Failed to write to clipboard".to_string())?;
+    }
+
+    let status = child
+        .wait()
+        .map_err(|_| "Failed to wait for clipboard command".to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("Clipboard command exited with error".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn clipboard_write_text(text: String) -> Result<(), String> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err("Clipboard text exceeds 5 MB limit".to_string());
+    }
+
+    #[cfg(unix)]
+    {
+        let (cmd, args): (&str, &[&str]) =
+            if env::var_os("WAYLAND_DISPLAY").is_some() && is_installed("wl-copy") {
+                ("wl-copy", &[])
+            } else if is_installed("xclip") {
+                ("xclip", &["-selection", "clipboard"])
+            } else if is_installed("xsel") {
+                ("xsel", &["--clipboard", "--input"])
+            } else {
+                return Err("No system clipboard tool found".to_string());
+            };
+        run_clipboard_write(cmd, args, &text)
+    }
+
+    #[cfg(windows)]
+    {
+        run_clipboard_write(
+            "powershell.exe",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+            ],
+            &text,
+        )
+    }
+}
+
+#[tauri::command]
+pub fn clipboard_read_text() -> Result<String, String> {
+    use std::process::Command;
+
+    #[cfg(unix)]
+    let (cmd, args): (&str, &[&str]) =
+        if env::var_os("WAYLAND_DISPLAY").is_some() && is_installed("wl-paste") {
+            ("wl-paste", &["--no-newline"])
+        } else if is_installed("xclip") {
+            ("xclip", &["-selection", "clipboard", "-o"])
+        } else if is_installed("xsel") {
+            ("xsel", &["--clipboard", "--output"])
+        } else {
+            return Err("No system clipboard tool found".to_string());
+        };
+
+    #[cfg(windows)]
+    let (cmd, args): (&str, &[&str]) = (
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Clipboard -Raw",
+        ],
+    );
+
+    let out = Command::new(cmd)
+        .args(args)
+        .output()
+        .map_err(|_| "Failed to read from system clipboard".to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err("Clipboard command exited with error".to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +332,12 @@ mod tests {
         let tools = check_tools();
         let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["starship", "zoxide", "fzf", "ollama", "claude"]);
+    }
+
+    #[test]
+    fn clipboard_write_text_rejects_oversized_payload() {
+        let oversized = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
+        let err = clipboard_write_text(oversized).unwrap_err();
+        assert_eq!(err, "Clipboard text exceeds 5 MB limit");
     }
 }
