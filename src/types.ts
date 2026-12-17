@@ -99,6 +99,7 @@ export interface TerminalSession {
   floatingPaneId: string | null;
   floatingVisible: boolean;
   createdAt: number;
+  paneCwds?: Record<string, string>;
 }
 
 export type ActiveModal =

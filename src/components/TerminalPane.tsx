@@ -120,6 +120,7 @@ interface TerminalPaneProps {
   onFocus: () => void;
   onCommandEntered: (cmd: string) => void;
   onOpenContextMenu: (x: number, y: number, paneId: string) => void;
+  initialCwd?: string | null;
 }
 
 async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
@@ -183,6 +184,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   onFocus,
   onCommandEntered,
   onOpenContextMenu,
+  initialCwd,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const spawnedRef = useRef(false);
@@ -191,6 +193,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const onFocusRef = useRef(onFocus);
   const onCommandEnteredRef = useRef(onCommandEntered);
   const shellRef = useRef(config.shell);
+  const initialCwdRef = useRef(initialCwd ?? null);
+  initialCwdRef.current = initialCwd ?? null;
   const tuiMouseSelectionRef = useRef(config.tui_mouse_selection);
 
   onFocusRef.current = onFocus;
@@ -243,7 +247,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (!spawnedRef.current) {
         spawnedRef.current = true;
         lastSizeRef.current = { rows, cols };
-        void ptySpawn(paneId, rows, cols, shellRef.current);
+        void ptySpawn(paneId, rows, cols, shellRef.current, initialCwdRef.current);
       } else if (
         lastSizeRef.current.rows !== rows ||
         lastSizeRef.current.cols !== cols
@@ -391,7 +395,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           if (!spawnedRef.current) {
             spawnedRef.current = true;
             lastSizeRef.current = { rows, cols };
-            void ptySpawn(paneId, rows, cols, config.shell);
+            void ptySpawn(paneId, rows, cols, config.shell, initialCwdRef.current);
           } else if (
             lastSizeRef.current.rows !== rows ||
             lastSizeRef.current.cols !== cols

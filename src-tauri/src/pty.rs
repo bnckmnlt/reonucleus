@@ -2,7 +2,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::{AppHandle, Emitter, State};
 
@@ -10,6 +10,8 @@ struct PtySession {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
+    pid: Option<u32>,
+    osc_cwd: Arc<Mutex<Option<String>>>,
 }
 
 #[derive(Default)]
@@ -61,6 +63,7 @@ pub fn pty_spawn(
     rows: u16,
     cols: u16,
     shell: Option<String>,
+    cwd: Option<String>,
 ) -> Result<(), String> {
     {
         let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
@@ -106,7 +109,14 @@ pub fn pty_spawn(
     if shell_cmd.ends_with("bash") || shell_cmd.ends_with("zsh") {
         cmd.arg("-i");
     }
-    if let Some(home) = dirs::home_dir() {
+    let initial_cwd = cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty() && std::path::Path::new(dir).is_dir())
+        .map(str::to_string);
+    if let Some(ref dir) = initial_cwd {
+        cmd.cwd(dir);
+    } else if let Some(home) = dirs::home_dir() {
         cmd.cwd(home);
     }
     cmd.env("TERM", "xterm-256color");
@@ -116,6 +126,7 @@ pub fn pty_spawn(
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("spawn_command failed: {e}"))?;
+    let pid = child.process_id();
     drop(pair.slave);
 
     let mut reader = pair
@@ -127,10 +138,15 @@ pub fn pty_spawn(
         .take_writer()
         .map_err(|e| format!("take writer failed: {e}"))?;
 
+    let osc_cwd = Arc::new(Mutex::new(initial_cwd));
+    let osc_cwd_clone = Arc::clone(&osc_cwd);
+
     let session = PtySession {
         master: pair.master,
         writer,
         child,
+        pid,
+        osc_cwd,
     };
 
     {
@@ -150,6 +166,13 @@ pub fn pty_spawn(
                 Ok(n) => {
                     let data = decode_utf8_chunk(&mut pending, &buf[..n]);
                     if !data.is_empty() {
+                        if let Some(new_cwd) = extract_osc_cwd(&data) {
+                            if std::path::Path::new(&new_cwd).is_dir() {
+                                if let Ok(mut guard) = osc_cwd_clone.lock() {
+                                    *guard = Some(new_cwd);
+                                }
+                            }
+                        }
                         let _ = app.emit(
                             "pty-output",
                             PtyOutputPayload {
@@ -220,6 +243,120 @@ pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> 
         let _ = session.child.kill();
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn pty_get_cwds(
+    state: State<'_, PtyManager>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+    let mut result = HashMap::new();
+    for id in ids {
+        let Some(session) = sessions.get(&id) else {
+            continue;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = session.pid {
+            if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                if p.is_dir() {
+                    result.insert(id, p.to_string_lossy().into_owned());
+                    continue;
+                }
+            }
+        }
+        if let Ok(guard) = session.osc_cwd.lock() {
+            if let Some(ref dir) = *guard {
+                if std::path::Path::new(dir).is_dir() {
+                    result.insert(id, dir.clone());
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn get_home_dir() -> Option<String> {
+    dirs::home_dir().map(|p| p.to_string_lossy().into_owned())
+}
+
+fn find_osc_end(s: &str) -> Option<usize> {
+    match (s.find('\x07'), s.find("\x1b\\")) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+pub fn extract_osc_cwd(text: &str) -> Option<String> {
+    const OSC99_PREFIX: &str = "\x1b]9;9;";
+    const OSC7_PREFIX: &str = "\x1b]7;file://";
+
+    let pos99 = text.rfind(OSC99_PREFIX);
+    let pos7 = text.rfind(OSC7_PREFIX);
+
+    let use_99 = match (pos99, pos7) {
+        (Some(a), Some(b)) => a > b,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (None, None) => return None,
+    };
+
+    if use_99 {
+        let start = pos99? + OSC99_PREFIX.len();
+        let rest = &text[start..];
+        let end = find_osc_end(rest)?;
+        let raw = rest[..end].trim();
+        let path = raw
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix('"'))
+            .unwrap_or(raw);
+        if path.is_empty() {
+            None
+        } else {
+            Some(path.to_string())
+        }
+    } else {
+        let start = pos7? + OSC7_PREFIX.len();
+        let rest = &text[start..];
+        let end = find_osc_end(rest)?;
+        let raw_url = &rest[..end];
+        let slash_idx = raw_url.find('/')?;
+        let decoded = percent_decode(&raw_url[slash_idx..])?;
+        let b = decoded.as_bytes();
+        let path = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+            &decoded[1..]
+        } else {
+            decoded.as_str()
+        };
+        if path.is_empty() {
+            None
+        } else {
+            Some(path.to_string())
+        }
+    }
 }
 
 fn decode_utf8_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
@@ -297,5 +434,35 @@ mod tests {
             "a\u{FFFD}b"
         );
         assert!(pending.is_empty());
+    }
+
+    #[test]
+    fn extracts_osc_9_9_cwd_with_bel_and_st() {
+        assert_eq!(
+            extract_osc_cwd("prompt \x1b]9;9;C:\\Users\\dev\\project\x07$ "),
+            Some("C:\\Users\\dev\\project".to_string())
+        );
+        assert_eq!(
+            extract_osc_cwd("\x1b]9;9;\"D:\\My Repo\"\x1b\\"),
+            Some("D:\\My Repo".to_string())
+        );
+    }
+
+    #[test]
+    fn extracts_osc_7_cwd_and_decodes_paths() {
+        assert_eq!(
+            extract_osc_cwd("\x1b]7;file://localhost/home/user/my%20repo\x07"),
+            Some("/home/user/my repo".to_string())
+        );
+        assert_eq!(
+            extract_osc_cwd("\x1b]7;file:///C:/Users/dev/project\x1b\\"),
+            Some("C:/Users/dev/project".to_string())
+        );
+    }
+
+    #[test]
+    fn extracts_last_osc_cwd_when_multiple_present() {
+        let text = "\x1b]7;file://localhost/tmp/first\x07output\x1b]9;9;/tmp/second\x07";
+        assert_eq!(extract_osc_cwd(text), Some("/tmp/second".to_string()));
     }
 }

@@ -24,6 +24,7 @@ export interface SessionsOverlayProps {
   mode: "sessions";
   sessions: TerminalSession[];
   activeSessionId: string;
+  homeDir?: string | null;
   onSelectSession: (id: string) => void;
   onCreateSession: (name: string) => void;
   onDeleteSession: (id: string) => void;
@@ -178,11 +179,27 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
         const paneCount = s.tabs.reduce((acc, t) => acc + countLeaves(t.root), 0);
         const tabLabel = s.tabs.length === 1 ? "1 tab" : `${s.tabs.length} tabs`;
         const paneLabel = paneCount === 1 ? "1 pane" : `${paneCount} panes`;
+        const activeTab = s.tabs.find((t) => t.id === s.activeTabId) ?? s.tabs[0];
+        const rawDir =
+          (activeTab ? s.paneCwds?.[activeTab.activePaneId] : undefined) ??
+          Object.values(s.paneCwds ?? {}).find((d) => Boolean(d));
+        let dirLabel = "";
+        if (rawDir) {
+          const normHome = props.homeDir?.replace(/[\\/]+$/, "");
+          if (normHome && rawDir.startsWith(normHome)) {
+            const rest = rawDir.slice(normHome.length);
+            dirLabel = rest ? `~${rest.replace(/\\/g, "/")}` : "~";
+          } else {
+            dirLabel = rawDir;
+          }
+        }
         return {
           id: `sess-${s.id}`,
           sessionId: s.id,
           title: s.name,
-          subtitle: `${tabLabel} · ${paneLabel}`,
+          subtitle: dirLabel
+            ? `${tabLabel} · ${paneLabel} · ${dirLabel}`
+            : `${tabLabel} · ${paneLabel}`,
           isCurrent: s.id === props.activeSessionId,
         };
       });

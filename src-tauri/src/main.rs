@@ -156,6 +156,8 @@ fn main() {
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
+            pty::pty_get_cwds,
+            pty::get_home_dir,
             ai::ai_query,
             history::load_history,
             history::load_zoxide_dirs,

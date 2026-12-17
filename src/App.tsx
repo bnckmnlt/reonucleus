@@ -37,6 +37,7 @@ import {
 import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
   copyTextToClipboard,
+  getHomeDir,
   isTauriRuntime,
   listenPtyExit,
   listenPtyOutput,
@@ -46,6 +47,7 @@ import {
   loadHistory,
   loadSessionsJson,
   loadZoxideDirs,
+  ptyGetCwds,
   ptyKill,
   ptyWrite,
   saveConfig,
@@ -172,6 +174,24 @@ function parseSavedSessions(
           ? s.activeTabId
           : validTabs[0].id;
 
+      let paneCwds: Record<string, string> | undefined;
+      if (s.paneCwds && typeof s.paneCwds === "object" && !Array.isArray(s.paneCwds)) {
+        const filtered: Record<string, string> = {};
+        for (const [k, v] of Object.entries(s.paneCwds as Record<string, unknown>)) {
+          if (
+            typeof k === "string" &&
+            k.length > 0 &&
+            typeof v === "string" &&
+            v.trim().length > 0
+          ) {
+            filtered[k] = v;
+          }
+        }
+        if (Object.keys(filtered).length > 0) {
+          paneCwds = filtered;
+        }
+      }
+
       validSessions.push({
         id: s.id,
         name: s.name.trim(),
@@ -180,6 +200,7 @@ function parseSavedSessions(
         floatingPaneId: null,
         floatingVisible: false,
         createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
+        ...(paneCwds ? { paneCwds } : {}),
       });
     }
 
@@ -274,6 +295,7 @@ export const App: React.FC = () => {
     "idle"
   );
   const [sessions, setSessions] = useState<TerminalSession[]>([initialSession]);
+  const [homeDir, setHomeDir] = useState<string | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string>(
     initialSession.id
   );
@@ -397,14 +419,33 @@ export const App: React.FC = () => {
     void loadHistory().then((items) => {
       setDiskHistory(items);
     });
-    void loadSessionsJson()
-      .then((raw) => {
+    void Promise.all([getHomeDir(), loadSessionsJson()])
+      .then(([home, raw]) => {
+        setHomeDir(home);
         if (!raw) return;
         const restored = parseSavedSessions(raw);
-        if (restored) {
-          setSessions(restored.sessions);
-          setActiveSessionId(restored.activeSessionId);
-        }
+        if (!restored) return;
+        const normPath = (p: string) => p.replace(/[\\/]+$/, "");
+        const namedWorkspaces = restored.sessions.filter(
+          (s) => s.name !== "main" && s.name !== "previous"
+        );
+        const autoCandidate = restored.sessions.find(
+          (s) =>
+            (s.name === "main" || s.name === "previous") &&
+            (s.tabs.length > 1 ||
+              collectLeafIds(s.tabs[0].root).length > 1 ||
+              Object.values(s.paneCwds ?? {}).some(
+                (cwd) => !home || normPath(cwd) !== normPath(home)
+              ))
+        );
+        const previousAuto = autoCandidate
+          ? { ...autoCandidate, name: "previous" }
+          : null;
+        setSessions((prev) => [
+          prev[0],
+          ...namedWorkspaces,
+          ...(previousAuto ? [previousAuto] : []),
+        ]);
       })
       .finally(() => {
         sessionsHydratedRef.current = true;
@@ -513,7 +554,7 @@ export const App: React.FC = () => {
         if (!tabChanged) return sess;
 
         if (nextTabs.length === 0) {
-          if (prev.length === 1 && isTauriRuntime()) {
+          if (isTauriRuntime()) {
             void getCurrentWindow().close();
             return sess;
           }
@@ -594,17 +635,119 @@ export const App: React.FC = () => {
   }, []);
 
   // Actions
+  const updatePaneCwd = useCallback(
+    (paneId: string, cwd: string) => {
+      const clean = cwd.trim();
+      if (!paneId || !clean) return;
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSession.id) return sess;
+          if (sess.paneCwds?.[paneId] === clean) return sess;
+          return {
+            ...sess,
+            paneCwds: { ...(sess.paneCwds ?? {}), [paneId]: clean },
+          };
+        })
+      );
+    },
+    [activeSession.id]
+  );
+
+  const handleCommandEntered = useCallback(
+    (paneId: string, cmd: string) => {
+      recordSessionCommand(cmd);
+      const trimmed = cmd.trim();
+      const match = trimmed.match(/^(?:cd|Set-Location)(?:\s+(?:--\s+)?(.+))?$/i);
+      if (!match) return;
+      let target = (match[1] ?? "").trim();
+      if (
+        (target.startsWith("'") && target.endsWith("'")) ||
+        (target.startsWith('"') && target.endsWith('"'))
+      ) {
+        target = target.slice(1, -1);
+      }
+      if (!target || target === "~") {
+        if (homeDir) updatePaneCwd(paneId, homeDir);
+        return;
+      }
+      if (target.startsWith("~/") || target.startsWith("~\\")) {
+        if (homeDir) {
+          const base = homeDir.replace(/[\\/]+$/, "");
+          updatePaneCwd(paneId, `${base}/${target.slice(2)}`);
+        }
+        return;
+      }
+      if (target.startsWith("/") || /^[A-Za-z]:[\\/]/.test(target)) {
+        updatePaneCwd(paneId, target);
+        return;
+      }
+      const baseDir = activeSession.paneCwds?.[paneId] ?? homeDir;
+      if (!baseDir) return;
+      const sep = baseDir.includes("\\") ? "\\" : "/";
+      const drivePrefix = /^[A-Za-z]:/.test(baseDir) ? baseDir.slice(0, 2) : "";
+      const rest = drivePrefix ? baseDir.slice(2) : baseDir;
+      const parts = rest.split(/[\\/]+/).filter(Boolean);
+      for (const seg of target.split(/[\\/]+/)) {
+        if (!seg || seg === ".") continue;
+        if (seg === "..") parts.pop();
+        else parts.push(seg);
+      }
+      const resolved = drivePrefix
+        ? `${drivePrefix}${sep}${parts.join(sep)}`
+        : `/${parts.join("/")}`;
+      updatePaneCwd(paneId, resolved);
+    },
+    [recordSessionCommand, homeDir, activeSession.paneCwds, updatePaneCwd]
+  );
+
+  // Poll live CWDs for all panes in the active session
+  useEffect(() => {
+    const paneIds = [
+      ...activeSession.tabs.flatMap((t) => collectLeafIds(t.root)),
+      ...(activeSession.floatingPaneId ? [activeSession.floatingPaneId] : []),
+    ];
+    if (paneIds.length === 0) return;
+
+    const timer = window.setInterval(() => {
+      void ptyGetCwds(paneIds).then((cwds) => {
+        const entries = Object.entries(cwds);
+        if (entries.length === 0) return;
+        setSessions((prev) =>
+          prev.map((sess) => {
+            if (sess.id !== activeSession.id) return sess;
+            let changed = false;
+            const nextCwds = { ...(sess.paneCwds ?? {}) };
+            for (const [id, dir] of entries) {
+              if (dir && nextCwds[id] !== dir) {
+                nextCwds[id] = dir;
+                changed = true;
+              }
+            }
+            return changed ? { ...sess, paneCwds: nextCwds } : sess;
+          })
+        );
+      });
+    }, 2000);
+
+    return () => window.clearInterval(timer);
+  }, [activeSession.id, activeSession.tabs, activeSession.floatingPaneId]);
+
   const handleNewTab = useCallback(() => {
     let createdPaneId = "";
     setSessions((prev) =>
       prev.map((sess) => {
         if (sess.id !== activeSession.id) return sess;
+        const activeTab = sess.tabs.find((t) => t.id === sess.activeTabId);
+        const inheritedCwd = activeTab ? sess.paneCwds?.[activeTab.activePaneId] : undefined;
         const newTab = createTab(sess.tabs.length + 1);
         createdPaneId = newTab.activePaneId;
         return {
           ...sess,
           tabs: [...sess.tabs, newTab],
           activeTabId: newTab.id,
+          ...(inheritedCwd
+            ? { paneCwds: { ...(sess.paneCwds ?? {}), [newTab.activePaneId]: inheritedCwd } }
+            : {}),
         };
       })
     );
@@ -658,18 +801,24 @@ export const App: React.FC = () => {
       setSessions((prev) =>
         prev.map((sess) => {
           if (sess.id !== activeSession.id) return sess;
+          let inheritedCwd: string | undefined;
+          const nextTabs = sess.tabs.map((tab) => {
+            if (tab.id !== sess.activeTabId) return tab;
+            const newPaneId = nextId("pane");
+            createdPaneId = newPaneId;
+            inheritedCwd = sess.paneCwds?.[tab.activePaneId];
+            return {
+              ...tab,
+              root: splitLeaf(tab.root, tab.activePaneId, newPaneId, direction),
+              activePaneId: newPaneId,
+            };
+          });
           return {
             ...sess,
-            tabs: sess.tabs.map((tab) => {
-              if (tab.id !== sess.activeTabId) return tab;
-              const newPaneId = nextId("pane");
-              createdPaneId = newPaneId;
-              return {
-                ...tab,
-                root: splitLeaf(tab.root, tab.activePaneId, newPaneId, direction),
-                activePaneId: newPaneId,
-              };
-            }),
+            tabs: nextTabs,
+            ...(inheritedCwd && createdPaneId
+              ? { paneCwds: { ...(sess.paneCwds ?? {}), [createdPaneId]: inheritedCwd } }
+              : {}),
           };
         })
       );
@@ -1464,8 +1613,9 @@ export const App: React.FC = () => {
                             );
                           }
                         }}
-                        onCommandEntered={recordSessionCommand}
+                        onCommandEntered={(cmd) => handleCommandEntered(node.paneId, cmd)}
                         onOpenContextMenu={handleOpenContextMenu}
+                        initialCwd={sess.paneCwds?.[node.paneId] ?? null}
                       />
                     );
                   }
@@ -1547,8 +1697,15 @@ export const App: React.FC = () => {
                       isVisible={isSessionActive && sess.floatingVisible}
                       isSplit={false}
                       onFocus={() => setFloatingFocused(true)}
-                      onCommandEntered={recordSessionCommand}
+                      onCommandEntered={(cmd) =>
+                        handleCommandEntered(sess.floatingPaneId!, cmd)
+                      }
                       onOpenContextMenu={handleOpenContextMenu}
+                      initialCwd={
+                        sess.paneCwds?.[sess.floatingPaneId] ??
+                        sess.paneCwds?.[activeTab.activePaneId] ??
+                        null
+                      }
                     />
                   </div>
                 </section>
@@ -1727,6 +1884,7 @@ export const App: React.FC = () => {
           onJumpDir={(dir) => {
             const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
             handleSendToActivePane(`\x15cd -- ${quoted}`, true);
+            updatePaneCwd(targetPaneId, dir);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {
@@ -1743,6 +1901,7 @@ export const App: React.FC = () => {
           onJumpDir={(dir) => {
             const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
             handleSendToActivePane(`\x15cd -- ${quoted}`, true);
+            updatePaneCwd(targetPaneId, dir);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {
@@ -1771,6 +1930,7 @@ export const App: React.FC = () => {
           mode="sessions"
           sessions={sessions}
           activeSessionId={activeSession.id}
+          homeDir={homeDir}
           onSelectSession={(id) => {
             setActiveSessionId(id);
             setFloatingFocused(false);

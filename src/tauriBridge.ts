@@ -357,10 +357,11 @@ export async function ptySpawn(
   id: string,
   rows: number,
   cols: number,
-  shell: string | null
+  shell: string | null,
+  cwd?: string | null
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke("pty_spawn", { id, rows, cols, shell });
+    await invoke("pty_spawn", { id, rows, cols, shell, cwd: cwd ?? null });
     return;
   }
   previewBuffers.set(id, "");
@@ -370,6 +371,28 @@ export async function ptySpawn(
       `\x1b[2mWarpTerm 0.1.0 · ${cols}×${rows} · Ctrl+R history · Alt+A AI · Alt+, settings\x1b[0m\r\n${PROMPT}`
     );
   }, 16);
+}
+
+export async function ptyGetCwds(ids: string[]): Promise<Record<string, string>> {
+  if (ids.length === 0 || !isTauriRuntime()) {
+    return {};
+  }
+  try {
+    return await invoke<Record<string, string>>("pty_get_cwds", { ids });
+  } catch {
+    return {};
+  }
+}
+
+export async function getHomeDir(): Promise<string | null> {
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string | null>("get_home_dir");
+    } catch {
+      return null;
+    }
+  }
+  return "/home/user";
 }
 
 export async function ptyWrite(id: string, data: string): Promise<void> {
