@@ -3104,3 +3104,67 @@ label.setting-row-title {
   margin: 4px 6px;
   background-color: var(--color-border-hairline);
 }
+
+.error-boundary-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100vw;
+  height: 100vh;
+  padding: var(--space-6);
+  background-color: rgb(var(--rgb-bg-base));
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+}
+
+.error-boundary-card {
+  width: 100%;
+  max-width: 440px;
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  border: var(--border-hairline) solid var(--color-border-glass);
+  background-color: rgb(var(--rgb-bg-elevated));
+  box-shadow: var(--shadow-modal);
+}
+
+.error-boundary-title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.error-boundary-message {
+  margin: 0 0 var(--space-5);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  word-break: break-word;
+}
+
+.error-boundary-actions {
+  display: flex;
+  gap: var(--space-2-5);
+  justify-content: flex-end;
+}
+
+.error-boundary-btn {
+  padding: var(--space-2) var(--space-3-5);
+  border-radius: var(--radius-sm);
+  border: var(--border-hairline) solid var(--color-border-control);
+  background-color: var(--color-surface-pill);
+  color: var(--color-text-primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+}
+
+.error-boundary-btn.is-primary {
+  border-color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+}
+
+.error-boundary-btn.is-danger {
+  border-color: var(--color-danger-border);
+  background-color: var(--color-danger-bg);
+  color: var(--color-danger-text);
+}

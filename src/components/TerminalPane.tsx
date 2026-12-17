@@ -9,6 +9,7 @@ import {
   onFileDrop,
   ptyPaste,
   ptyResize,
+  ptyRestart,
   ptySpawn,
   ptyWrite,
   readTextFromClipboard,
@@ -110,6 +111,19 @@ function composeSelectionText(entry: RegisteredTerminal): string {
 }
 
 const terminalRegistry = new Map<string, RegisteredTerminal>();
+const pendingWrites = new Map<string, string[]>();
+let writeFlushRafId: number | null = null;
+
+function flushPendingWrites(): void {
+  writeFlushRafId = null;
+  for (const [id, chunks] of pendingWrites) {
+    const entry = terminalRegistry.get(id);
+    if (entry && chunks.length > 0) {
+      entry.term.write(chunks.length === 1 ? chunks[0] : chunks.join(""));
+    }
+  }
+  pendingWrites.clear();
+}
 
 export function searchTerminal(
   id: string,
@@ -151,10 +165,53 @@ export function clearTerminalSearch(id: string): void {
 }
 
 export function writeToRegisteredTerminal(id: string, data: string): void {
-  const entry = terminalRegistry.get(id);
-  if (entry) {
-    entry.term.write(data);
+  if (!data || !terminalRegistry.has(id)) return;
+  const queue = pendingWrites.get(id);
+  if (queue) {
+    queue.push(data);
+  } else {
+    pendingWrites.set(id, [data]);
   }
+  if (writeFlushRafId === null) {
+    writeFlushRafId = window.requestAnimationFrame(flushPendingWrites);
+  }
+}
+
+export function isTerminalBracketedPaste(id: string): boolean {
+  return terminalRegistry.get(id)?.term.modes.bracketedPasteMode ?? false;
+}
+
+export function isTerminalTui(id: string): boolean {
+  const entry = terminalRegistry.get(id);
+  return entry
+    ? entry.term.buffer.active.type === "alternate" ||
+        entry.term.modes.mouseTrackingMode !== "none"
+    : false;
+}
+
+export async function restartTerminalPane(
+  id: string,
+  shell?: string | null,
+  cwd?: string | null
+): Promise<void> {
+  pendingWrites.delete(id);
+  const entry = terminalRegistry.get(id);
+  if (!entry) return;
+  clearRetainedSelection(entry.sel);
+  entry.term.reset();
+  try {
+    entry.fit.fit();
+  } catch {
+    // Ignore fit errors when hidden
+  }
+  await ptyRestart(
+    id,
+    Math.max(2, entry.term.rows),
+    Math.max(10, entry.term.cols),
+    shell,
+    cwd
+  );
+  entry.term.focus();
 }
 
 export function focusRegisteredTerminal(id: string): void {
@@ -485,6 +542,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     const handleDomCopy = (e: ClipboardEvent) => {
       const text = getTerminalSelection(paneId);
       if (!text) return;
+      if (isTauriRuntime()) {
+        e.preventDefault();
+        e.stopPropagation();
+        void copyTextToClipboard(text);
+        return;
+      }
       e.clipboardData?.setData("text/plain", text);
       e.preventDefault();
       void copyTextToClipboard(text);
@@ -947,6 +1010,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       selDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
+      pendingWrites.delete(paneId);
       terminalRegistry.delete(paneId);
       term.dispose();
       spawnedRef.current = false;

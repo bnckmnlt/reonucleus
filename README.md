@@ -30,8 +30,9 @@ Reonucleus is hardened for local desktop use:
 - **Strict Content Security Policy (CSP)** enforced by Tauri (`script-src 'self'`, no external script execution).
 - **Bracketed-paste sanitization**: Strips `\x1b[201~` / `\x9b201~` and bare `\r` on non-executed pastes/inserts to prevent paste-jacking escape breakouts.
 - **Shell & CLI validation**: `pty_spawn` only accepts shells returned by `list_shells()`, `ollama_model` rejects leading `-` and unsafe characters, and directory jumps single-quote absolute paths (`cd -- '...'`).
-- **Owner-only local files**: `config.json`, `sessions.json` (capped at 2 MB), and pasted clipboard temp PNGs (capped at 20 MB, created with `create_new(true)`) use `0o600` permissions on Unix.
-- **CI Guardrails**: GitHub Actions runs `tsc --noEmit`, `vite build`, `cargo test --locked`, and `cargo clippy -- -D warnings` on both Linux and Windows.
+- **Owner-only local files**: `config.json`, `sessions.json` (capped at 2 MB), and pasted clipboard temp PNGs (capped at 20 MB, created with `create_new(true)`, auto-pruned after 24h) use `0o600` permissions on Unix.
+- **Non-blocking & Timeout-guarded Execution**: All clipboard, directory, history, and AI CLI subprocesses run off the main GUI thread with hard timeouts (`2.5s` clipboard/zoxide, `45s` AI), output size caps, sandboxed `agy` print mode, and emergency recovery (`Ctrl+Alt+Shift+Q` Force Quit, `Shift+Click` close, and right-click **Force Reset Pane**).
+- **CI Guardrails**: GitHub Actions verifies manifest/tag version parity and runs `tsc --noEmit`, `vite build`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` on both Linux and Windows.
 
 ## Installation
 
@@ -82,5 +83,6 @@ reonucleus --restore-default  # Revert to default terminal
 | `Alt+Z` / `Alt+C` | Recent directories (`zoxide`) / Browse all directories |
 | `Ctrl+T` | Fuzzy file picker |
 | `Alt+,` / `Alt+?` (`F1`) | Settings / Shortcuts reference |
-| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selection / Sanitized bracketed paste (text & images) |
+| `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy selection / Sanitized paste (text, images & file drops) |
+| `Ctrl+Alt+Shift+Q` | Emergency Force Quit (terminates all shells immediately) |
 | `Ctrl+D` | Close pane (exits app on last pane) |

@@ -3,6 +3,7 @@
 mod ai;
 mod config;
 mod history;
+mod proc_util;
 mod pty;
 mod tools;
 
@@ -149,16 +150,21 @@ fn main() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    std::thread::spawn(tools::cleanup_stale_clipboard_images);
+
     tauri::Builder::default()
         .manage(PtyManager::default())
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_paste,
+            pty::pty_jump_dir,
+            pty::pty_restart,
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_get_cwds,
             pty::get_home_dir,
+            pty::force_quit_app,
             ai::ai_query,
             history::load_history,
             history::load_zoxide_dirs,
@@ -174,6 +180,12 @@ fn main() {
             tools::clipboard_write_text,
             tools::clipboard_read_text,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                use tauri::Manager;
+                app_handle.state::<PtyManager>().kill_all();
+            }
+        });
 }

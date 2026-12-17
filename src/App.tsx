@@ -33,7 +33,10 @@ import {
   focusRegisteredTerminal,
   getTerminalSelection,
   getVisibleTerminalText,
+  isTerminalBracketedPaste,
+  isTerminalTui,
   pasteIntoTerminal,
+  restartTerminalPane,
   sanitizeBracketedPaste,
   searchTerminal,
   selectAllTerminal,
@@ -42,6 +45,7 @@ import {
 import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
   copyTextToClipboard,
+  forceQuitApp,
   getHomeDir,
   isTauriRuntime,
   listenPtyExit,
@@ -53,6 +57,7 @@ import {
   loadSessionsJson,
   loadZoxideDirs,
   ptyGetCwds,
+  ptyJumpDir,
   ptyKill,
   ptyWrite,
   saveConfig,
@@ -371,6 +376,8 @@ export const App: React.FC = () => {
   const sessionsHydratedRef = useRef(false);
   const sessionsSaveTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const cwdDirtyRef = useRef(true);
+  const closingRef = useRef(false);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -624,6 +631,7 @@ export const App: React.FC = () => {
     let cancelled = false;
 
     void listenPtyOutput((payload) => {
+      cwdDirtyRef.current = true;
       writeToRegisteredTerminal(payload.id, payload.data);
     }).then((fn) => {
       if (cancelled) fn();
@@ -710,6 +718,7 @@ export const App: React.FC = () => {
 
   const handleCommandEntered = useCallback(
     (paneId: string, cmd: string) => {
+      cwdDirtyRef.current = true;
       recordSessionCommand(cmd);
       const trimmed = cmd.trim();
       const match = trimmed.match(/^(?:cd|Set-Location)(?:\s+(?:--\s+)?(.+))?$/i);
@@ -757,6 +766,7 @@ export const App: React.FC = () => {
 
   // Poll live CWDs for all panes in the active session
   useEffect(() => {
+    cwdDirtyRef.current = true;
     const paneIds = [
       ...activeSession.tabs.flatMap((t) => collectLeafIds(t.root)),
       ...(activeSession.floatingPaneId ? [activeSession.floatingPaneId] : []),
@@ -764,6 +774,8 @@ export const App: React.FC = () => {
     if (paneIds.length === 0) return;
 
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden" || !cwdDirtyRef.current) return;
+      cwdDirtyRef.current = false;
       void ptyGetCwds(paneIds).then((cwds) => {
         const entries = Object.entries(cwds);
         if (entries.length === 0) return;
@@ -1239,14 +1251,20 @@ export const App: React.FC = () => {
   const handleSendToActivePane = useCallback(
     (text: string, execute: boolean) => {
       const sanitized = sanitizeBracketedPaste(text).replace(/[\r\n]+$/, "");
+      const bracketed = isTerminalBracketedPaste(targetPaneId);
       if (!execute) {
         const safeInsert = sanitized.replace(/\r/g, "");
-        void ptyWrite(targetPaneId, `\x1b[200~${safeInsert}\x1b[201~`);
+        const payload = bracketed
+          ? `\x1b[200~${safeInsert}\x1b[201~`
+          : safeInsert;
+        void ptyWrite(targetPaneId, payload);
       } else {
-        const body = sanitized.includes("\n")
-          ? `\x1b[200~${sanitized}\x1b[201~`
-          : sanitized;
+        const body =
+          bracketed && sanitized.includes("\n")
+            ? `\x1b[200~${sanitized}\x1b[201~`
+            : sanitized;
         void ptyWrite(targetPaneId, `${body}\r`);
+        cwdDirtyRef.current = true;
         recordSessionCommand(sanitized.replace(/^\x15/, ""));
       }
       setActiveModal("none");
@@ -1261,6 +1279,19 @@ export const App: React.FC = () => {
   // Capture-phase keyboard shortcut router
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.ctrlKey &&
+        e.altKey &&
+        e.shiftKey &&
+        !e.metaKey &&
+        (e.code === "KeyQ" || e.key.toLowerCase() === "q")
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        void forceQuitApp();
+        return;
+      }
+
       // Allow SettingsModal shortcut recorder to capture raw key events
       if (document.documentElement.dataset.recordingShortcut === "true") {
         return;
@@ -1558,10 +1589,20 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handleWindowClose = useCallback(() => {
+  const handleWindowClose = useCallback((force?: boolean) => {
+    if (force || closingRef.current) {
+      void forceQuitApp();
+      return;
+    }
+    closingRef.current = true;
     if (isTauriRuntime()) {
       void getCurrentWindow().close();
+    } else {
+      window.close();
     }
+    window.setTimeout(() => {
+      void forceQuitApp();
+    }, 500);
   }, []);
 
   return (
@@ -1773,9 +1814,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               className="win-ctrl-btn win-ctrl-close"
-              title="Close"
+              title="Close window (Shift+Click or Ctrl+Alt+Shift+Q to Force Quit)"
               aria-label="Close window"
-              onClick={handleWindowClose}
+              onClick={(e) => handleWindowClose(e.shiftKey)}
             >
               <X size={13} aria-hidden="true" />
             </button>
@@ -2167,9 +2208,15 @@ export const App: React.FC = () => {
           mode="dirs"
           dirs={allDirs}
           onJumpDir={(dir) => {
-            const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
-            handleSendToActivePane(`\x15cd -- ${quoted}`, true);
-            updatePaneCwd(targetPaneId, dir);
+            const isTui = isTerminalTui(targetPaneId);
+            const bracketed = isTerminalBracketedPaste(targetPaneId);
+            void ptyJumpDir(targetPaneId, dir, isTui, bracketed);
+            cwdDirtyRef.current = true;
+            if (!isTui) {
+              updatePaneCwd(targetPaneId, dir);
+            }
+            setActiveModal("none");
+            focusActiveTerminal(targetPaneId);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {
@@ -2184,9 +2231,15 @@ export const App: React.FC = () => {
           mode="zoxide"
           dirs={zoxideDirs}
           onJumpDir={(dir) => {
-            const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
-            handleSendToActivePane(`\x15cd -- ${quoted}`, true);
-            updatePaneCwd(targetPaneId, dir);
+            const isTui = isTerminalTui(targetPaneId);
+            const bracketed = isTerminalBracketedPaste(targetPaneId);
+            void ptyJumpDir(targetPaneId, dir, isTui, bracketed);
+            cwdDirtyRef.current = true;
+            if (!isTui) {
+              updatePaneCwd(targetPaneId, dir);
+            }
+            setActiveModal("none");
+            focusActiveTerminal(targetPaneId);
           }}
           onInsertDir={(dir) => handleSendToActivePane(dir, false)}
           onClose={() => {
@@ -2317,6 +2370,15 @@ export const App: React.FC = () => {
             setContextMenu(null);
             clearTerminalViewport(paneId);
             focusActiveTerminal(paneId);
+          }}
+          onResetPane={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            void restartTerminalPane(
+              paneId,
+              config.shell,
+              activeSession.paneCwds?.[paneId] ?? homeDir
+            );
           }}
           onClosePane={() => {
             setContextMenu(null);

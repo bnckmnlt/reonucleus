@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Serialize, Deserialize)]
 pub struct AiResponse {
@@ -82,9 +82,10 @@ fn validate_ollama_model(model: &str) -> Result<&str, String> {
 }
 
 fn run_backend(backend: &str, full_prompt: &str, ollama_model: &str) -> Result<String, String> {
-    let output = match backend {
-        "claude" => Command::new("claude")
-            .args([
+    let cmd = match backend {
+        "claude" => {
+            let mut c = Command::new("claude");
+            c.args([
                 "-p",
                 "--model",
                 "haiku",
@@ -93,25 +94,39 @@ fn run_backend(backend: &str, full_prompt: &str, ollama_model: &str) -> Result<S
                 "",
                 "--",
                 full_prompt,
-            ])
-            .output(),
-        "agy" => Command::new("agy").args(["-p", full_prompt]).output(),
+            ]);
+            c
+        }
+        "agy" => {
+            let mut c = Command::new("agy");
+            c.args([
+                "--disable-slash-commands",
+                "--sandbox",
+                "--print-timeout",
+                "40s",
+                "-p",
+                full_prompt,
+            ]);
+            c
+        }
         "ollama" => {
             let model = validate_ollama_model(ollama_model)?;
-            Command::new("ollama")
-                .args(["run", model, full_prompt])
-                .output()
+            let mut c = Command::new("ollama");
+            c.args(["run", model, full_prompt]);
+            c
         }
         other => return Err(format!("Unsupported AI backend: {other}")),
-    }
-    .map_err(|e| format!("Failed to launch {backend}: {e}"))?;
+    };
 
-    if !output.status.success() {
+    let output = crate::proc_util::run_with_timeout(cmd, Duration::from_secs(45), 512 * 1024)
+        .map_err(|e| format!("Failed to run {backend}: {e}"))?;
+
+    if !output.success {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
         let detail = if !stderr.is_empty() { stderr } else { stdout };
         return Err(if detail.is_empty() {
-            format!("{backend} exited with status {}", output.status)
+            format!("{backend} exited with an error")
         } else {
             detail
         });

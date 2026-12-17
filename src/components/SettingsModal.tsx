@@ -81,6 +81,7 @@ const SHORTCUT_GROUPS: Array<{
       { id: "toggle_floating", action: "Floating scratchpad", detail: "Show or minimize the centered floating terminal" },
       { id: "sessions", action: "Switch or create session", detail: "Jump between named workspaces" },
       { id: "lock_mode", action: "Toggle Lock Mode", detail: "Pass all key combinations straight to the terminal" },
+      { action: "Emergency Force Quit", detail: "Immediately terminate all shells and exit if unresponsive", keys: ["Ctrl", "Alt", "Shift", "Q"] },
     ],
   },
   {
@@ -980,7 +981,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         scratchpad, and AI
                       </p>
                     </div>
-                    <span className="version-pill">v0.3.3</span>
+                    <span className="version-pill">v{__APP_VERSION__}</span>
                   </div>
                   {onOpenOnboarding && (
                     <div className="setting-row">

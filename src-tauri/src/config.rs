@@ -74,15 +74,30 @@ impl Default for AppConfig {
 
 impl AppConfig {
     fn sanitized(mut self) -> Self {
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.6, 1.0)
+        } else {
+            0.86
+        };
+        self.font_size = self.font_size.clamp(10, 24);
+        self.padding = self.padding.min(36);
         self.gradient_intensity = if self.gradient_intensity.is_finite() {
             self.gradient_intensity.clamp(0.0, 1.0)
         } else {
             default_gradient_intensity()
         };
         self.window_radius = self.window_radius.min(20);
+        self.shortcuts = self
+            .shortcuts
+            .into_iter()
+            .filter(|(k, v)| !k.is_empty() && k.len() <= 64 && v.len() <= 64)
+            .take(32)
+            .collect();
         self
     }
 }
+
+const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 
 fn config_path() -> Result<PathBuf, String> {
     let dir = dirs::config_dir().ok_or_else(|| "Unable to resolve config directory".to_string())?;
@@ -94,6 +109,12 @@ pub fn load_config() -> AppConfig {
     let Ok(path) = config_path() else {
         return AppConfig::default();
     };
+    let Ok(meta) = fs::metadata(&path) else {
+        return AppConfig::default();
+    };
+    if meta.len() > MAX_CONFIG_BYTES as u64 {
+        return AppConfig::default();
+    }
     let Ok(raw) = fs::read_to_string(path) else {
         return AppConfig::default();
     };
@@ -133,6 +154,9 @@ pub fn save_config(config: AppConfig) -> Result<(), String> {
     let path = config_path()?;
     let json = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    if json.len() > MAX_CONFIG_BYTES {
+        return Err("Config exceeds 2 MB limit".to_string());
+    }
     write_private_file(&path, &json)
 }
 

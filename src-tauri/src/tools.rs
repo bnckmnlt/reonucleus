@@ -32,8 +32,7 @@ fn is_installed(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
-#[tauri::command]
-pub fn check_tools() -> Vec<ToolStatus> {
+pub fn check_tools_sync() -> Vec<ToolStatus> {
     let specs: &[(&str, &str, &str, &str, &str, &str)] = &[
         (
             "starship",
@@ -90,6 +89,13 @@ pub fn check_tools() -> Vec<ToolStatus> {
         .collect()
 }
 
+#[tauri::command]
+pub async fn check_tools() -> Vec<ToolStatus> {
+    tauri::async_runtime::spawn_blocking(check_tools_sync)
+        .await
+        .unwrap_or_default()
+}
+
 #[derive(Serialize, Clone)]
 pub struct ShellOption {
     pub id: String,
@@ -97,8 +103,7 @@ pub struct ShellOption {
     pub path: String,
 }
 
-#[tauri::command]
-pub fn list_shells() -> Vec<ShellOption> {
+pub fn list_shells_sync() -> Vec<ShellOption> {
     let mut shells = vec![ShellOption {
         id: "auto".to_string(),
         label: "Auto (System Default)".to_string(),
@@ -168,9 +173,17 @@ pub fn list_shells() -> Vec<ShellOption> {
     shells
 }
 
+#[tauri::command]
+pub async fn list_shells() -> Vec<ShellOption> {
+    tauri::async_runtime::spawn_blocking(list_shells_sync)
+        .await
+        .unwrap_or_default()
+}
+
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 5 * 1024 * 1024;
 static CLIPBOARD_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LAST_INTERNAL_CLIPBOARD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub enum ClipboardPasteAction {
     SendCtrlV,
@@ -306,11 +319,46 @@ pub fn format_paste_path(path: &str) -> String {
 
 pub fn sanitize_paste_text(text: &str) -> String {
     text.replace("\r\n", "\n")
-        .replace('\r', "")
+        .replace('\r', "\n")
+        .replace('\u{00a0}', " ")
+        .replace('\0', "")
+        .replace("\x1b[200~", "")
         .replace("\x1b[201~", "")
+        .replace("\u{009b}200~", "")
         .replace("\u{009b}201~", "")
         .trim_end_matches(['\n', '\r'])
         .to_string()
+}
+
+pub fn cleanup_stale_clipboard_images() {
+    let Ok(entries) = std::fs::read_dir(env::temp_dir()) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() || !ft.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("reonucleus-paste-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age.as_secs() > 24 * 3600 {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn next_clipboard_image_path(ext: &str) -> std::path::PathBuf {
@@ -354,50 +402,37 @@ pub fn save_clipboard_image_ext(bytes: &[u8], ext: &str) -> Result<String, Strin
 }
 
 #[tauri::command]
-pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
-    save_clipboard_image_ext(&bytes, "png")
+pub async fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_clipboard_image_ext(&bytes, "png"))
+        .await
+        .map_err(|e| format!("Clipboard image task failed: {e}"))?
+}
+
+fn fallback_internal_clipboard() -> Option<String> {
+    LAST_INTERNAL_CLIPBOARD
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .filter(|s| !s.is_empty())
 }
 
 fn run_clipboard_write(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
-    let mut command = Command::new(cmd);
-    command
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-
-    let mut child = command
-        .spawn()
-        .map_err(|_| "Failed to start clipboard command".to_string())?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|_| "Failed to write to clipboard".to_string())?;
-    }
-
-    let status = child
-        .wait()
-        .map_err(|_| "Failed to wait for clipboard command".to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Clipboard command exited with error".to_string())
-    }
+    let mut command = std::process::Command::new(cmd);
+    command.args(args);
+    crate::proc_util::run_write_with_timeout(
+        command,
+        text.as_bytes(),
+        std::time::Duration::from_millis(2500),
+    )
 }
 
-#[tauri::command]
-pub fn clipboard_write_text(text: String) -> Result<(), String> {
+pub fn clipboard_write_text_sync(text: String) -> Result<(), String> {
     if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
         return Err("Clipboard text exceeds 5 MB limit".to_string());
+    }
+
+    if let Ok(mut guard) = LAST_INTERNAL_CLIPBOARD.lock() {
+        *guard = Some(text.clone());
     }
 
     #[cfg(unix)]
@@ -430,6 +465,13 @@ pub fn clipboard_write_text(text: String) -> Result<(), String> {
     }
 }
 
+#[tauri::command]
+pub async fn clipboard_write_text(text: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || clipboard_write_text_sync(text))
+        .await
+        .map_err(|e| format!("Clipboard write task failed: {e}"))?
+}
+
 #[cfg(unix)]
 enum UnixClipboardBackend {
     WlPaste,
@@ -454,16 +496,28 @@ fn detect_unix_clipboard_backend() -> Result<UnixClipboardBackend, String> {
 fn unix_clipboard_list_types(backend: &UnixClipboardBackend) -> Result<Vec<String>, String> {
     use std::process::Command;
 
-    let out = match backend {
-        UnixClipboardBackend::WlPaste => Command::new("wl-paste").arg("--list-types").output(),
-        UnixClipboardBackend::Xclip => Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
-            .output(),
+    let cmd = match backend {
+        UnixClipboardBackend::WlPaste => {
+            let mut c = Command::new("wl-paste");
+            c.arg("--list-types");
+            c
+        }
+        UnixClipboardBackend::Xclip => {
+            let mut c = Command::new("xclip");
+            c.args(["-selection", "clipboard", "-t", "TARGETS", "-o"]);
+            c
+        }
         UnixClipboardBackend::Xsel => return Ok(Vec::new()),
-    }
-    .map_err(|_| "Failed to read from system clipboard".to_string())?;
+    };
 
-    if !out.status.success() {
+    let out = crate::proc_util::run_with_timeout(
+        cmd,
+        std::time::Duration::from_millis(2500),
+        256 * 1024,
+    )
+    .map_err(|e| format!("Failed to read from system clipboard: {e}"))?;
+
+    if !out.success {
         return Ok(Vec::new());
     }
     Ok(String::from_utf8_lossy(&out.stdout)
@@ -481,74 +535,100 @@ fn unix_clipboard_read_mime(
 ) -> Result<Vec<u8>, String> {
     use std::process::Command;
 
-    let out = match backend {
+    let cmd = match backend {
         UnixClipboardBackend::WlPaste => {
-            let mut cmd = Command::new("wl-paste");
+            let mut c = Command::new("wl-paste");
             if no_newline {
-                cmd.arg("--no-newline");
+                c.arg("--no-newline");
             }
-            cmd.args(["--type", mime]).output()
+            c.args(["--type", mime]);
+            c
         }
-        UnixClipboardBackend::Xclip => Command::new("xclip")
-            .args(["-selection", "clipboard", "-t", mime, "-o"])
-            .output(),
-        UnixClipboardBackend::Xsel => Command::new("xsel")
-            .args(["--clipboard", "--output"])
-            .output(),
-    }
-    .map_err(|_| "Failed to read from system clipboard".to_string())?;
+        UnixClipboardBackend::Xclip => {
+            let mut c = Command::new("xclip");
+            c.args(["-selection", "clipboard", "-t", mime, "-o"]);
+            c
+        }
+        UnixClipboardBackend::Xsel => {
+            let mut c = Command::new("xsel");
+            c.args(["--clipboard", "--output"]);
+            c
+        }
+    };
 
-    if out.status.success() {
+    let out = crate::proc_util::run_with_timeout(
+        cmd,
+        std::time::Duration::from_millis(2500),
+        MAX_CLIPBOARD_IMAGE_BYTES,
+    )
+    .map_err(|e| format!("Failed to read from system clipboard: {e}"))?;
+
+    if out.success {
         Ok(out.stdout)
     } else {
         Err("Clipboard command exited with error".to_string())
     }
 }
 
-#[tauri::command]
-pub fn clipboard_read_text() -> Result<String, String> {
-    #[cfg(unix)]
-    {
-        let backend = detect_unix_clipboard_backend()?;
-        let bytes = match backend {
-            UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
-                let types = unix_clipboard_list_types(&backend)?;
-                let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
-                let Some(mime) = find_preferred_text_mime(&type_refs) else {
-                    return Ok(String::new());
-                };
-                unix_clipboard_read_mime(&backend, mime, true)?
+pub fn clipboard_read_text_sync() -> Result<String, String> {
+    let res: Result<String, String> = (|| {
+        #[cfg(unix)]
+        {
+            let backend = detect_unix_clipboard_backend()?;
+            let bytes = match backend {
+                UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
+                    let types = unix_clipboard_list_types(&backend)?;
+                    let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+                    let Some(mime) = find_preferred_text_mime(&type_refs) else {
+                        return Ok(String::new());
+                    };
+                    unix_clipboard_read_mime(&backend, mime, true)?
+                }
+                UnixClipboardBackend::Xsel => unix_clipboard_read_mime(&backend, "", true)?,
+            };
+            if looks_like_binary_image(&bytes) {
+                return Ok(String::new());
             }
-            UnixClipboardBackend::Xsel => unix_clipboard_read_mime(&backend, "", true)?,
-        };
-        if looks_like_binary_image(&bytes) {
-            return Ok(String::new());
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
-    }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
+        #[cfg(windows)]
+        {
+            use std::process::Command;
 
-        let out = Command::new("powershell.exe")
-            .creation_flags(0x08000000)
-            .args([
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args([
                 "-Sta",
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
                 "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; if ([Windows.Forms.Clipboard]::ContainsText()) { [Console]::Out.Write([Windows.Forms.Clipboard]::GetText()) }",
-            ])
-            .output()
-            .map_err(|_| "Failed to read from system clipboard".to_string())?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            Err("Clipboard command exited with error".to_string())
+            ]);
+            let out = crate::proc_util::run_with_timeout(
+                cmd,
+                std::time::Duration::from_millis(2500),
+                MAX_CLIPBOARD_TEXT_BYTES,
+            )
+            .map_err(|e| format!("Failed to read from system clipboard: {e}"))?;
+            if out.success {
+                Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+            } else {
+                Err("Clipboard command exited with error".to_string())
+            }
         }
+    })();
+
+    match res {
+        Ok(s) => Ok(s),
+        Err(err) => fallback_internal_clipboard().ok_or(err),
     }
+}
+
+#[tauri::command]
+pub async fn clipboard_read_text() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(clipboard_read_text_sync)
+        .await
+        .map_err(|e| format!("Clipboard read task failed: {e}"))?
 }
 
 #[cfg(unix)]
@@ -574,67 +654,67 @@ pub fn read_clipboard_for_paste(
     interactive_cli: bool,
     shell_pid: Option<u32>,
 ) -> Result<ClipboardPasteAction, String> {
-    #[cfg(unix)]
-    {
-        let _ = shell_pid;
-        let backend = detect_unix_clipboard_backend()?;
-        match backend {
-            UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
-                let types = unix_clipboard_list_types(&backend)?;
-                let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+    let res: Result<ClipboardPasteAction, String> = (|| {
+        #[cfg(unix)]
+        {
+            let _ = shell_pid;
+            let backend = detect_unix_clipboard_backend()?;
+            match backend {
+                UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
+                    let types = unix_clipboard_list_types(&backend)?;
+                    let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
 
-                if let Some(joined) = try_read_unix_uri_list(&backend, &type_refs) {
-                    return Ok(ClipboardPasteAction::PasteText(joined));
-                }
-
-                let text_mime = find_preferred_text_mime(&type_refs);
-                let image_mime = find_preferred_image_mime(&type_refs);
-
-                match (image_mime, text_mime) {
-                    (Some((mime, ext)), None) => {
-                        if interactive_cli {
-                            return Ok(ClipboardPasteAction::SendCtrlV);
-                        }
-                        let bytes = unix_clipboard_read_mime(&backend, mime, false)?;
-                        let saved_path = save_clipboard_image_ext(&bytes, ext)?;
-                        Ok(ClipboardPasteAction::PasteText(format_paste_path(
-                            &saved_path,
-                        )))
+                    if let Some(joined) = try_read_unix_uri_list(&backend, &type_refs) {
+                        return Ok(ClipboardPasteAction::PasteText(joined));
                     }
-                    (_, Some(mime)) => {
-                        let bytes = unix_clipboard_read_mime(&backend, mime, true)?;
-                        if looks_like_binary_image(&bytes) {
-                            return Ok(ClipboardPasteAction::Empty);
+
+                    let text_mime = find_preferred_text_mime(&type_refs);
+                    let image_mime = find_preferred_image_mime(&type_refs);
+
+                    match (image_mime, text_mime) {
+                        (Some((mime, ext)), None) => {
+                            if interactive_cli {
+                                return Ok(ClipboardPasteAction::SendCtrlV);
+                            }
+                            let bytes = unix_clipboard_read_mime(&backend, mime, false)?;
+                            let saved_path = save_clipboard_image_ext(&bytes, ext)?;
+                            Ok(ClipboardPasteAction::PasteText(format_paste_path(
+                                &saved_path,
+                            )))
                         }
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
-                        if text.is_empty() {
-                            Ok(ClipboardPasteAction::Empty)
-                        } else {
-                            Ok(ClipboardPasteAction::PasteText(text))
+                        (_, Some(mime)) => {
+                            let bytes = unix_clipboard_read_mime(&backend, mime, true)?;
+                            if looks_like_binary_image(&bytes) {
+                                return Ok(ClipboardPasteAction::Empty);
+                            }
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            if text.is_empty() {
+                                Ok(ClipboardPasteAction::Empty)
+                            } else {
+                                Ok(ClipboardPasteAction::PasteText(text))
+                            }
                         }
+                        _ => Ok(ClipboardPasteAction::Empty),
                     }
-                    _ => Ok(ClipboardPasteAction::Empty),
                 }
-            }
-            UnixClipboardBackend::Xsel => {
-                let text = clipboard_read_text()?;
-                if text.is_empty() {
-                    Ok(ClipboardPasteAction::Empty)
-                } else {
-                    Ok(ClipboardPasteAction::PasteText(text))
+                UnixClipboardBackend::Xsel => {
+                    let text = clipboard_read_text_sync()?;
+                    if text.is_empty() {
+                        Ok(ClipboardPasteAction::Empty)
+                    } else {
+                        Ok(ClipboardPasteAction::PasteText(text))
+                    }
                 }
             }
         }
-    }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
+        #[cfg(windows)]
+        {
+            use std::process::Command;
 
-        let img_path = next_clipboard_image_path("png");
-        let img_path_str = img_path.to_string_lossy().into_owned();
-        let script = r#"
+            let img_path = next_clipboard_image_path("png");
+            let img_path_str = img_path.to_string_lossy().into_owned();
+            let script = r#"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -672,52 +752,64 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) {
   }
 }
 "#;
-        let out = Command::new("powershell.exe")
-            .creation_flags(0x08000000)
-            .env("REONUCLEUS_IS_CLI", if interactive_cli { "1" } else { "0" })
-            .env("REONUCLEUS_SHELL_PID", shell_pid.unwrap_or(0).to_string())
-            .env("REONUCLEUS_IMG_PATH", &img_path_str)
-            .args(["-Sta", "-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-            .map_err(|_| "Failed to read from system clipboard".to_string())?;
+            let mut cmd = Command::new("powershell.exe");
+            cmd.env("REONUCLEUS_IS_CLI", if interactive_cli { "1" } else { "0" })
+                .env("REONUCLEUS_SHELL_PID", shell_pid.unwrap_or(0).to_string())
+                .env("REONUCLEUS_IMG_PATH", &img_path_str)
+                .args(["-Sta", "-NoProfile", "-NonInteractive", "-Command", script]);
+            let out = crate::proc_util::run_with_timeout(
+                cmd,
+                std::time::Duration::from_millis(2500),
+                MAX_CLIPBOARD_TEXT_BYTES,
+            )
+            .map_err(|e| format!("Failed to read from system clipboard: {e}"))?;
 
-        if !out.status.success() {
-            return Err("Clipboard command exited with error".to_string());
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if let Some(rest) = stdout.strip_prefix("FILES:") {
-            let paths: Vec<String> = rest
-                .lines()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .map(format_paste_path)
-                .collect();
-            if paths.is_empty() {
-                return Ok(ClipboardPasteAction::Empty);
+            if !out.success {
+                return Err("Clipboard command exited with error".to_string());
             }
-            return Ok(ClipboardPasteAction::PasteText(paths.join(" ")));
-        }
-        if let Some(rest) = stdout.strip_prefix("TEXT:") {
-            if rest.is_empty() {
-                return Ok(ClipboardPasteAction::Empty);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(rest) = stdout.strip_prefix("FILES:") {
+                let paths: Vec<String> = rest
+                    .lines()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(format_paste_path)
+                    .collect();
+                if paths.is_empty() {
+                    return Ok(ClipboardPasteAction::Empty);
+                }
+                return Ok(ClipboardPasteAction::PasteText(paths.join(" ")));
             }
-            return Ok(ClipboardPasteAction::PasteText(rest.to_string()));
-        }
-        if stdout == "CTRL_V" {
-            return Ok(ClipboardPasteAction::SendCtrlV);
-        }
-        if stdout == "SAVED" {
-            let meta = std::fs::metadata(&img_path)
-                .map_err(|e| format!("failed to stat clipboard image: {e}"))?;
-            if meta.len() == 0 || meta.len() > MAX_CLIPBOARD_IMAGE_BYTES as u64 {
-                let _ = std::fs::remove_file(&img_path);
-                return Err("Clipboard image size invalid".to_string());
+            if let Some(rest) = stdout.strip_prefix("TEXT:") {
+                if rest.is_empty() {
+                    return Ok(ClipboardPasteAction::Empty);
+                }
+                return Ok(ClipboardPasteAction::PasteText(rest.to_string()));
             }
-            return Ok(ClipboardPasteAction::PasteText(format_paste_path(
-                &img_path_str,
-            )));
+            if stdout == "CTRL_V" {
+                return Ok(ClipboardPasteAction::SendCtrlV);
+            }
+            if stdout == "SAVED" {
+                let meta = std::fs::metadata(&img_path)
+                    .map_err(|e| format!("failed to stat clipboard image: {e}"))?;
+                if meta.len() == 0 || meta.len() > MAX_CLIPBOARD_IMAGE_BYTES as u64 {
+                    let _ = std::fs::remove_file(&img_path);
+                    return Err("Clipboard image size invalid".to_string());
+                }
+                return Ok(ClipboardPasteAction::PasteText(format_paste_path(
+                    &img_path_str,
+                )));
+            }
+            Ok(ClipboardPasteAction::Empty)
         }
-        Ok(ClipboardPasteAction::Empty)
+    })();
+
+    match res {
+        Ok(action) => Ok(action),
+        Err(err) => match fallback_internal_clipboard() {
+            Some(text) => Ok(ClipboardPasteAction::PasteText(text)),
+            None => Err(err),
+        },
     }
 }
 
@@ -742,7 +834,7 @@ mod tests {
 
     #[test]
     fn check_tools_returns_expected_ids() {
-        let tools = check_tools();
+        let tools = check_tools_sync();
         let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, vec!["starship", "zoxide", "fzf", "ollama", "claude"]);
     }
@@ -750,7 +842,7 @@ mod tests {
     #[test]
     fn clipboard_write_text_rejects_oversized_payload() {
         let oversized = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
-        let err = clipboard_write_text(oversized).unwrap_err();
+        let err = clipboard_write_text_sync(oversized).unwrap_err();
         assert_eq!(err, "Clipboard text exceeds 5 MB limit");
     }
 

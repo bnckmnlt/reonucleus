@@ -8,15 +8,26 @@ use tauri::{AppHandle, Emitter, State};
 
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
     pid: Option<u32>,
     osc_cwd: Arc<Mutex<Option<String>>>,
+    shell_cmd: String,
 }
 
 #[derive(Default)]
 pub struct PtyManager {
     sessions: Mutex<HashMap<String, PtySession>>,
+}
+
+impl PtyManager {
+    pub fn kill_all(&self) {
+        if let Ok(mut map) = self.sessions.try_lock() {
+            for (_, mut s) in map.drain() {
+                let _ = s.child.kill();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -83,7 +94,7 @@ pub fn pty_spawn(
         .filter(|s| !s.is_empty() && s != "auto")
     {
         Some(requested) => {
-            let allowed = crate::tools::list_shells()
+            let allowed = crate::tools::list_shells_sync()
                 .into_iter()
                 .any(|opt| opt.path == requested);
             if !allowed {
@@ -143,10 +154,11 @@ pub fn pty_spawn(
 
     let session = PtySession {
         master: pair.master,
-        writer,
+        writer: Arc::new(Mutex::new(writer)),
         child,
         pid,
         osc_cwd,
+        shell_cmd,
     };
 
     {
@@ -201,17 +213,43 @@ pub fn pty_spawn(
     Ok(())
 }
 
+fn write_pty_chunked(
+    writer: &Arc<Mutex<Box<dyn Write + Send>>>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let multi_chunk = bytes.len() > 2048;
+    for (idx, chunk) in bytes.chunks(2048).enumerate() {
+        if multi_chunk && idx > 0 {
+            thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let mut guard = writer.lock().map_err(|e| e.to_string())?;
+        guard
+            .write_all(chunk)
+            .map_err(|e| format!("write failed: {e}"))?;
+        guard.flush().map_err(|e| format!("flush failed: {e}"))?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
-pub fn pty_write(state: State<'_, PtyManager>, id: String, data: String) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-    let session = sessions
-        .get_mut(&id)
-        .ok_or_else(|| format!("unknown pty session: {id}"))?;
-    session
-        .writer
-        .write_all(data.as_bytes())
-        .map_err(|e| format!("write failed: {e}"))?;
-    session.writer.flush().map_err(|e| format!("flush failed: {e}"))
+pub async fn pty_write(
+    state: State<'_, PtyManager>,
+    id: String,
+    data: String,
+) -> Result<(), String> {
+    let writer = {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        let session = sessions
+            .get(&id)
+            .ok_or_else(|| format!("unknown pty session: {id}"))?;
+        Arc::clone(&session.writer)
+    };
+    tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, data.as_bytes()))
+        .await
+        .map_err(|e| format!("write task failed: {e}"))?
 }
 
 #[cfg(target_os = "linux")]
@@ -256,13 +294,13 @@ fn session_has_foreground_child(session: &PtySession) -> bool {
 }
 
 #[tauri::command]
-pub fn pty_paste(
+pub async fn pty_paste(
     state: State<'_, PtyManager>,
     id: String,
     is_tui: bool,
     bracketed: bool,
 ) -> Result<String, String> {
-    let (interactive_cli, shell_pid) = {
+    let (interactive_cli, shell_pid, writer) = {
         let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
         let session = sessions
             .get(&id)
@@ -270,51 +308,129 @@ pub fn pty_paste(
         (
             is_tui || session_has_foreground_child(session),
             session.pid,
+            Arc::clone(&session.writer),
         )
     };
 
-    match crate::tools::read_clipboard_for_paste(interactive_cli, shell_pid)? {
-        crate::tools::ClipboardPasteAction::SendCtrlV => {
-            let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-            let session = sessions
-                .get_mut(&id)
-                .ok_or_else(|| format!("unknown pty session: {id}"))?;
-            session
-                .writer
-                .write_all(b"\x16")
-                .map_err(|e| format!("write failed: {e}"))?;
-            session
-                .writer
-                .flush()
-                .map_err(|e| format!("flush failed: {e}"))?;
-            Ok("cli_image".to_string())
-        }
-        crate::tools::ClipboardPasteAction::PasteText(raw) => {
-            let sanitized = crate::tools::sanitize_paste_text(&raw);
-            if sanitized.is_empty() {
-                return Ok("empty".to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        match crate::tools::read_clipboard_for_paste(interactive_cli, shell_pid)? {
+            crate::tools::ClipboardPasteAction::SendCtrlV => {
+                write_pty_chunked(&writer, b"\x16")?;
+                Ok("cli_image".to_string())
             }
-            let payload = if bracketed {
-                format!("\x1b[200~{sanitized}\x1b[201~")
-            } else {
-                sanitized
-            };
-            let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-            let session = sessions
-                .get_mut(&id)
-                .ok_or_else(|| format!("unknown pty session: {id}"))?;
-            session
-                .writer
-                .write_all(payload.as_bytes())
-                .map_err(|e| format!("write failed: {e}"))?;
-            session
-                .writer
-                .flush()
-                .map_err(|e| format!("flush failed: {e}"))?;
-            Ok("text".to_string())
+            crate::tools::ClipboardPasteAction::PasteText(raw) => {
+                let sanitized = crate::tools::sanitize_paste_text(&raw);
+                if sanitized.is_empty() {
+                    return Ok("empty".to_string());
+                }
+                let payload = if bracketed {
+                    format!("\x1b[200~{sanitized}\x1b[201~")
+                } else {
+                    sanitized
+                };
+                write_pty_chunked(&writer, payload.as_bytes())?;
+                Ok("text".to_string())
+            }
+            crate::tools::ClipboardPasteAction::Empty => Ok("empty".to_string()),
         }
-        crate::tools::ClipboardPasteAction::Empty => Ok("empty".to_string()),
+    })
+    .await
+    .map_err(|e| format!("paste task failed: {e}"))?
+}
+
+pub fn format_shell_cd_command(shell_cmd: &str, dir: &str) -> String {
+    let name = shell_cmd
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(shell_cmd)
+        .to_ascii_lowercase();
+    if name == "cmd" || name == "cmd.exe" {
+        format!("\x1bcd /d \"{}\"\r", dir.replace('"', ""))
+    } else if name.contains("pwsh") || name.contains("powershell") {
+        format!("\x1bSet-Location -LiteralPath '{}'\r", dir.replace('\'', "''"))
+    } else if name == "nu" || name == "nu.exe" || name == "nushell" {
+        format!("\x15cd '{}'\r", dir.replace('\'', "''"))
+    } else {
+        format!("\x15cd -- '{}'\r", dir.replace('\'', "'\\''"))
     }
+}
+
+#[tauri::command]
+pub async fn pty_jump_dir(
+    state: State<'_, PtyManager>,
+    id: String,
+    dir: String,
+    is_tui: bool,
+    bracketed: bool,
+) -> Result<String, String> {
+    let clean = crate::tools::sanitize_paste_text(&dir);
+    if clean.is_empty() {
+        return Ok("empty".to_string());
+    }
+
+    let (interactive_cli, shell_cmd, writer, osc_cwd) = {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        let session = sessions
+            .get(&id)
+            .ok_or_else(|| format!("unknown pty session: {id}"))?;
+        (
+            is_tui || session_has_foreground_child(session),
+            session.shell_cmd.clone(),
+            Arc::clone(&session.writer),
+            Arc::clone(&session.osc_cwd),
+        )
+    };
+
+    if interactive_cli {
+        let formatted = crate::tools::format_paste_path(&clean);
+        let payload = if bracketed {
+            format!("\x1b[200~{formatted}\x1b[201~")
+        } else {
+            formatted
+        };
+        tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, payload.as_bytes()))
+            .await
+            .map_err(|e| format!("jump_dir task failed: {e}"))??;
+        Ok("inserted".to_string())
+    } else {
+        if let Ok(mut guard) = osc_cwd.lock() {
+            *guard = Some(clean.clone());
+        }
+        let cmd = format_shell_cd_command(&shell_cmd, &clean);
+        tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, cmd.as_bytes()))
+            .await
+            .map_err(|e| format!("jump_dir task failed: {e}"))??;
+        Ok("jumped".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn pty_restart(
+    app: AppHandle,
+    state: State<'_, PtyManager>,
+    id: String,
+    rows: u16,
+    cols: u16,
+    shell: Option<String>,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    let saved_cwd = {
+        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        if let Some(mut old) = sessions.remove(&id) {
+            let _ = old.child.kill();
+            old.osc_cwd.lock().ok().and_then(|g| g.clone())
+        } else {
+            None
+        }
+    };
+    let effective_cwd = cwd.or(saved_cwd);
+    pty_spawn(app, state, id, rows, cols, shell, effective_cwd)
+}
+
+#[tauri::command]
+pub fn force_quit_app(state: State<'_, PtyManager>) {
+    state.kill_all();
+    std::process::exit(0);
 }
 
 #[tauri::command]
@@ -567,5 +683,29 @@ mod tests {
     fn extracts_last_osc_cwd_when_multiple_present() {
         let text = "\x1b]7;file://localhost/tmp/first\x07output\x1b]9;9;/tmp/second\x07";
         assert_eq!(extract_osc_cwd(text), Some("/tmp/second".to_string()));
+    }
+
+    #[test]
+    fn formats_shell_cd_commands_by_shell_type() {
+        assert_eq!(
+            format_shell_cd_command("C:\\Windows\\System32\\cmd.exe", "C:\\My \"Dir\""),
+            "\x1bcd /d \"C:\\My Dir\"\r"
+        );
+        assert_eq!(
+            format_shell_cd_command("/usr/bin/pwsh", "/tmp/it's here"),
+            "\x1bSet-Location -LiteralPath '/tmp/it''s here'\r"
+        );
+        assert_eq!(
+            format_shell_cd_command("powershell.exe", "D:\\O'Brien"),
+            "\x1bSet-Location -LiteralPath 'D:\\O''Brien'\r"
+        );
+        assert_eq!(
+            format_shell_cd_command("/usr/bin/nu", "/tmp/it's"),
+            "\x15cd '/tmp/it''s'\r"
+        );
+        assert_eq!(
+            format_shell_cd_command("/bin/bash", "/tmp/it's here"),
+            "\x15cd -- '/tmp/it'\\''s here'\r"
+        );
     }
 }

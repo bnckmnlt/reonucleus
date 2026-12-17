@@ -234,6 +234,7 @@ export async function copyTextToClipboard(text: string): Promise<void> {
   if (isTauriRuntime()) {
     try {
       await invoke("clipboard_write_text", { text });
+      return;
     } catch {
       // Continue to web clipboard fallbacks
     }
@@ -503,6 +504,53 @@ export async function ptyKill(id: string): Promise<void> {
     return;
   }
   previewBuffers.delete(id);
+}
+
+export async function ptyJumpDir(
+  id: string,
+  dir: string,
+  isTui: boolean,
+  bracketed: boolean
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<string>("pty_jump_dir", { id, dir, isTui, bracketed });
+    return;
+  }
+  const quoted = `'${dir.replace(/'/g, "'\\''")}'`;
+  await ptyWrite(id, `\x15cd -- ${quoted}\r`);
+}
+
+export async function ptyRestart(
+  id: string,
+  rows: number,
+  cols: number,
+  shell?: string | null,
+  cwd?: string | null
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("pty_restart", {
+      id,
+      rows: Math.max(1, Math.floor(rows)),
+      cols: Math.max(1, Math.floor(cols)),
+      shell: shell ?? null,
+      cwd: cwd ?? null,
+    });
+    return;
+  }
+  previewBuffers.set(id, "");
+  emitPreviewOutput(id, `\x1b[2J\x1b[H${PROMPT}`);
+}
+
+export async function forceQuitApp(): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke("force_quit_app");
+      return;
+    } catch {
+      // Fall back to window.close()
+    }
+  }
+  window.close();
 }
 
 export async function listenPtyOutput(

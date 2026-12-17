@@ -13,18 +13,48 @@ permissions:
   contents: write
 
 jobs:
+  verify-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify package.json, Cargo.toml, tauri.conf.json, and git tag versions match
+        run: |
+          python3 - <<'PY'
+          import json, os, re, sys
+          pkg = json.load(open("package.json"))["version"]
+          tauri = json.load(open("src-tauri/tauri.conf.json"))["version"]
+          cargo_raw = open("src-tauri/Cargo.toml").read()
+          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_raw, re.M)
+          cargo = m.group(1) if m else ""
+          if not (pkg == tauri == cargo):
+              sys.exit(f"Version mismatch: package.json={pkg}, tauri.conf.json={tauri}, Cargo.toml={cargo}")
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/v"):
+              tag_ver = ref[len("refs/tags/v"):]
+              if tag_ver != pkg:
+                  sys.exit(f"Tag {ref} does not match manifest version {pkg}")
+          print(f"Verified version {pkg}")
+          PY
+
   build-windows:
+    needs: [verify-versions]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - run: npm ci && npm run build
       - run: cargo test --locked
         working-directory: src-tauri
-      - run: cargo clippy -- -D warnings
+      - run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo build --release
         working-directory: src-tauri
@@ -35,18 +65,25 @@ jobs:
           path: reonucleus-windows-x64.exe
 
   build-linux:
+    needs: [verify-versions]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
       - run: npm ci && npm run build
       - run: cargo test --locked
         working-directory: src-tauri
-      - run: cargo clippy -- -D warnings
+      - run: cargo clippy --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo build --release
         working-directory: src-tauri

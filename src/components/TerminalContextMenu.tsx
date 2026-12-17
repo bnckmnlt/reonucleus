@@ -7,6 +7,7 @@ import {
   Copy,
   Eraser,
   FileText,
+  RotateCcw,
   Rows2,
   Search,
   Sparkles,
@@ -29,6 +30,7 @@ interface TerminalContextMenuProps {
   onSplitRight: () => void;
   onSplitDown: () => void;
   onClearTerminal: () => void;
+  onResetPane: () => void;
   onClosePane: () => void;
   onClose: () => void;
 }
@@ -50,6 +52,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   onSplitRight,
   onSplitDown,
   onClearTerminal,
+  onResetPane,
   onClosePane,
   onClose,
 }) => {
@@ -256,6 +259,16 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
       >
         <Eraser size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Clear Terminal</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        className="terminal-ctx-item"
+        onClick={onResetPane}
+      >
+        <RotateCcw size={15} className="terminal-ctx-icon" aria-hidden="true" />
+        <span className="terminal-ctx-label">Force Reset Pane</span>
       </button>
 
       <button
