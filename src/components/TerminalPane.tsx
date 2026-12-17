@@ -16,10 +16,100 @@ import {
 } from "../tauriBridge";
 import type { AppConfig } from "../types";
 
-const terminalRegistry = new Map<
-  string,
-  { term: Terminal; fit: FitAddon; search: SearchAddon }
->();
+interface PaneSelectionState {
+  isPointerSelecting: boolean;
+  hasDragged: boolean;
+  downClientX: number;
+  downClientY: number;
+  lastClientX: number;
+  lastClientY: number;
+  retainedText: string;
+  lastRange: { col: number; row: number; length: number } | null;
+  tuiPrefixLines: string[];
+  tuiSuffixLines: string[];
+  tuiAnchor: { col: number; row: number; direction: "down" | "up" | null } | null;
+  pendingTuiBeforeLines: string[] | null;
+  pendingTuiScrollDir: number;
+  tuiBoundaryDir: number;
+}
+
+interface RegisteredTerminal {
+  term: Terminal;
+  fit: FitAddon;
+  search: SearchAddon;
+  sel: PaneSelectionState;
+}
+
+type XtermInternal = {
+  _core?: {
+    _selectionService?: {
+      _model?: {
+        selectionStart?: [number, number];
+        selectionEnd?: [number, number];
+      };
+      refresh?: (isNew?: boolean) => void;
+    };
+    coreMouseService?: {
+      activeEncoding?: string;
+    };
+  };
+};
+
+function createSelectionState(): PaneSelectionState {
+  return {
+    isPointerSelecting: false,
+    hasDragged: false,
+    downClientX: 0,
+    downClientY: 0,
+    lastClientX: 0,
+    lastClientY: 0,
+    retainedText: "",
+    lastRange: null,
+    tuiPrefixLines: [],
+    tuiSuffixLines: [],
+    tuiAnchor: null,
+    pendingTuiBeforeLines: null,
+    pendingTuiScrollDir: 0,
+    tuiBoundaryDir: 0,
+  };
+}
+
+function clearRetainedSelection(sel: PaneSelectionState): void {
+  sel.retainedText = "";
+  sel.lastRange = null;
+  sel.tuiPrefixLines = [];
+  sel.tuiSuffixLines = [];
+  sel.tuiAnchor = null;
+  sel.pendingTuiBeforeLines = null;
+  sel.pendingTuiScrollDir = 0;
+  sel.tuiBoundaryDir = 0;
+}
+
+function recordSelectionRange(entry: RegisteredTerminal): void {
+  const pos = entry.term.getSelectionPosition();
+  if (!pos) return;
+  const length =
+    (pos.end.y - pos.start.y) * entry.term.cols + (pos.end.x - pos.start.x);
+  if (length > 0) {
+    entry.sel.lastRange = { col: pos.start.x, row: pos.start.y, length };
+  }
+}
+
+function composeSelectionText(entry: RegisteredTerminal): string {
+  const live = entry.term.getSelection();
+  const { tuiPrefixLines, tuiSuffixLines } = entry.sel;
+  const combined =
+    tuiPrefixLines.length > 0 || tuiSuffixLines.length > 0
+      ? [...tuiPrefixLines, ...(live ? [live] : []), ...tuiSuffixLines].join("\n")
+      : live;
+  if (combined) {
+    entry.sel.retainedText = combined;
+    return combined;
+  }
+  return entry.sel.retainedText;
+}
+
+const terminalRegistry = new Map<string, RegisteredTerminal>();
 
 export function searchTerminal(
   id: string,
@@ -81,7 +171,7 @@ export function focusRegisteredTerminal(id: string): void {
 
 export function getTerminalSelection(id: string): string {
   const entry = terminalRegistry.get(id);
-  return entry?.term.getSelection() ?? "";
+  return entry ? composeSelectionText(entry) : "";
 }
 
 export function selectAllTerminal(id: string): void {
@@ -281,7 +371,47 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.loadAddon(searchAddon);
     term.open(host);
 
-    terminalRegistry.set(paneId, { term, fit: fitAddon, search: searchAddon });
+    const sel = createSelectionState();
+    const entry: RegisteredTerminal = {
+      term,
+      fit: fitAddon,
+      search: searchAddon,
+      sel,
+    };
+    terminalRegistry.set(paneId, entry);
+
+    let restoringSelection = false;
+    const restoreVisualSelectionIfNeeded = () => {
+      if (
+        restoringSelection ||
+        sel.isPointerSelecting ||
+        term.hasSelection() ||
+        !sel.retainedText ||
+        !sel.lastRange ||
+        term.modes.mouseTrackingMode === "none"
+      ) {
+        return;
+      }
+      restoringSelection = true;
+      try {
+        term.select(sel.lastRange.col, sel.lastRange.row, sel.lastRange.length);
+      } catch {
+        // Ignore transient buffer coordinate mismatch on resize
+      } finally {
+        restoringSelection = false;
+      }
+    };
+
+    const selDisposable = term.onSelectionChange(() => {
+      if (restoringSelection) return;
+      const live = term.getSelection();
+      if (live) {
+        recordSelectionRange(entry);
+        composeSelectionText(entry);
+      } else {
+        restoreVisualSelectionIfNeeded();
+      }
+    });
 
     const syncFitAndSpawnOrResize = () => {
       if (!host.isConnected || host.clientWidth < 20 || host.clientHeight < 20) {
@@ -316,21 +446,50 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     });
 
     term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== "keydown") return true;
       const key = e.key.toLowerCase();
-      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === "c") {
-        if (term.hasSelection()) {
-          void copyTextToClipboard(term.getSelection());
-          return false;
+      const isCopyCombo =
+        (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === "c") ||
+        (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key === "Insert");
+      if (isCopyCombo) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.type === "keydown") {
+          const text = getTerminalSelection(paneId);
+          if (text) {
+            void copyTextToClipboard(text);
+          }
         }
-        return true;
+        return false;
       }
+      if (e.type !== "keydown") return true;
       if (e.ctrlKey && !e.altKey && !e.metaKey && key === "v") {
+        e.preventDefault();
         void pasteFromClipboard(paneId);
         return false;
       }
+      const isModifierOnly =
+        e.key === "Control" ||
+        e.key === "Shift" ||
+        e.key === "Alt" ||
+        e.key === "Meta";
+      if (
+        !isModifierOnly &&
+        ((!e.ctrlKey && !e.altKey && !e.metaKey) ||
+          (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey))
+      ) {
+        clearRetainedSelection(sel);
+      }
       return true;
     });
+
+    const handleDomCopy = (e: ClipboardEvent) => {
+      const text = getTerminalSelection(paneId);
+      if (!text) return;
+      e.clipboardData?.setData("text/plain", text);
+      e.preventDefault();
+      void copyTextToClipboard(text);
+    };
+    host.addEventListener("copy", handleDomCopy, true);
 
     const handleDomPaste = (e: ClipboardEvent) => {
       const items = e.clipboardData?.items;
@@ -355,14 +514,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     };
     host.addEventListener("paste", handleDomPaste, true);
 
-    const handleMouseCapture = (e: MouseEvent) => {
-      if (e.button === 2 && !e.shiftKey) {
-        // Keep xterm.js from clearing selection or sending right-click VT sequences to TUI apps
-        e.stopPropagation();
-        return;
-      }
-      if (e.button === 0 && tuiMouseSelectionRef.current && term.modes.mouseTrackingMode !== "none") {
-        // Flip shiftKey so xterm.js forces selection on normal drag inside mouse-reporting TUIs
+    const flipShiftKeyIfTui = (e: MouseEvent) => {
+      if (
+        tuiMouseSelectionRef.current &&
+        term.modes.mouseTrackingMode !== "none"
+      ) {
         const origShift = e.shiftKey;
         Object.defineProperty(e, "shiftKey", {
           get: () => !origShift,
@@ -370,8 +526,367 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         });
       }
     };
-    host.addEventListener("mousedown", handleMouseCapture, true);
-    host.addEventListener("mouseup", handleMouseCapture, true);
+
+    const handleMouseDownCapture = (e: MouseEvent) => {
+      if (e.button === 2 && !e.shiftKey) {
+        // Keep xterm.js from clearing selection or sending right-click VT sequences to TUI apps
+        e.stopPropagation();
+        return;
+      }
+      if (e.button === 0) {
+        const origShift = e.shiftKey;
+        clearRetainedSelection(sel);
+        const willSelect =
+          term.modes.mouseTrackingMode === "none" ||
+          (tuiMouseSelectionRef.current ? !origShift : origShift);
+        if (willSelect) {
+          sel.isPointerSelecting = true;
+          sel.hasDragged = false;
+          sel.downClientX = e.clientX;
+          sel.downClientY = e.clientY;
+          sel.lastClientX = e.clientX;
+          sel.lastClientY = e.clientY;
+        }
+        flipShiftKeyIfTui(e);
+      }
+    };
+
+    const handleMouseMoveCapture = (e: MouseEvent) => {
+      if (
+        !sel.isPointerSelecting &&
+        e.buttons === 0 &&
+        tuiMouseSelectionRef.current &&
+        term.modes.mouseTrackingMode !== "none" &&
+        (term.hasSelection() || sel.retainedText.length > 0)
+      ) {
+        // Block ?1003h passive mousemove from wiping active/retained selection
+        e.stopPropagation();
+        return;
+      }
+      if (sel.isPointerSelecting) {
+        flipShiftKeyIfTui(e);
+      }
+    };
+
+    const handleMouseUpCapture = (e: MouseEvent) => {
+      if (e.button === 2 && !e.shiftKey) {
+        e.stopPropagation();
+        return;
+      }
+      if (e.button === 0) {
+        flipShiftKeyIfTui(e);
+      }
+    };
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      if (!sel.isPointerSelecting) return;
+      sel.lastClientX = e.clientX;
+      sel.lastClientY = e.clientY;
+      if (Math.hypot(e.clientX - sel.downClientX, e.clientY - sel.downClientY) >= 4) {
+        sel.hasDragged = true;
+      }
+      if (term.buffer.active.type === "alternate") {
+        const model = (term as unknown as XtermInternal)._core?._selectionService
+          ?._model;
+        if (model?.selectionStart && !sel.tuiAnchor) {
+          sel.tuiAnchor = {
+            col: model.selectionStart[0],
+            row: model.selectionStart[1],
+            direction: null,
+          };
+        }
+        if (
+          model?.selectionEnd &&
+          sel.tuiAnchor &&
+          sel.tuiAnchor.direction === null &&
+          model.selectionEnd[1] !== sel.tuiAnchor.row
+        ) {
+          sel.tuiAnchor.direction =
+            model.selectionEnd[1] > sel.tuiAnchor.row ? "down" : "up";
+        }
+      }
+    };
+
+    const handleWindowMouseUp = () => {
+      if (!sel.isPointerSelecting) return;
+      recordSelectionRange(entry);
+      composeSelectionText(entry);
+      sel.isPointerSelecting = false;
+      sel.pendingTuiBeforeLines = null;
+      sel.tuiBoundaryDir = 0;
+    };
+
+    host.addEventListener("mousedown", handleMouseDownCapture, true);
+    host.addEventListener("mousemove", handleMouseMoveCapture, true);
+    host.addEventListener("mouseup", handleMouseUpCapture, true);
+    window.addEventListener("mousemove", handleWindowMouseMove);
+    window.addEventListener("mouseup", handleWindowMouseUp);
+
+    const extendSelectionAtPointer = () => {
+      const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
+      const rect = screenEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const cx = Math.min(rect.right - 2, Math.max(rect.left + 2, sel.lastClientX));
+      const cy = Math.min(rect.bottom - 2, Math.max(rect.top + 2, sel.lastClientY));
+      const synth = new MouseEvent("mousemove", {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX: cx,
+        clientY: cy,
+        button: 0,
+        buttons: 1,
+        shiftKey:
+          tuiMouseSelectionRef.current && term.modes.mouseTrackingMode !== "none",
+      });
+      document.dispatchEvent(synth);
+    };
+
+    const readViewportLines = (): string[] => {
+      const buf = term.buffer.active;
+      const lines: string[] = [];
+      for (let r = 0; r < term.rows; r += 1) {
+        lines.push(buf.getLine(buf.viewportY + r)?.translateToString(true) ?? "");
+      }
+      return lines;
+    };
+
+    const sendTuiScrollAndTrackSelection = (dir: -1 | 1, steps: number) => {
+      if (!sel.pendingTuiBeforeLines) {
+        sel.pendingTuiBeforeLines = readViewportLines();
+        sel.pendingTuiScrollDir = dir;
+      }
+      const model = (term as unknown as XtermInternal)._core?._selectionService
+        ?._model;
+      if (!sel.tuiAnchor && model?.selectionStart) {
+        sel.tuiAnchor = {
+          col: model.selectionStart[0],
+          row: model.selectionStart[1],
+          direction: dir > 0 ? "down" : "up",
+        };
+      } else if (sel.tuiAnchor && sel.tuiAnchor.direction === null) {
+        sel.tuiAnchor.direction = dir > 0 ? "down" : "up";
+      }
+
+      if (term.modes.mouseTrackingMode !== "none") {
+        const midCol = Math.max(1, Math.floor(term.cols / 2));
+        const midRow = Math.max(1, Math.floor(term.rows / 2));
+        const enc =
+          (term as unknown as XtermInternal)._core?.coreMouseService
+            ?.activeEncoding ?? "SGR";
+        const btn = dir < 0 ? 64 : 65;
+        const unit =
+          enc === "DEFAULT"
+            ? `\x1b[M${String.fromCharCode(
+                32 + btn,
+                Math.min(255, 32 + midCol),
+                Math.min(255, 32 + midRow)
+              )}`
+            : `\x1b[<${btn};${midCol};${midRow}M`;
+        void ptyWrite(paneId, unit.repeat(steps));
+      } else {
+        const unit = `\x1b${term.modes.applicationCursorKeysMode ? "O" : "["}${
+          dir < 0 ? "A" : "B"
+        }`;
+        void ptyWrite(paneId, unit.repeat(steps));
+      }
+    };
+
+    const writeParsedDisposable = term.onWriteParsed(() => {
+      if (
+        !sel.isPointerSelecting &&
+        !term.hasSelection() &&
+        sel.retainedText &&
+        term.modes.mouseTrackingMode !== "none"
+      ) {
+        restoreVisualSelectionIfNeeded();
+        return;
+      }
+      if (
+        sel.isPointerSelecting &&
+        sel.pendingTuiBeforeLines &&
+        sel.tuiAnchor &&
+        term.buffer.active.type === "alternate"
+      ) {
+        const before = sel.pendingTuiBeforeLines;
+        const after = readViewportLines();
+        let topRow = 0;
+        while (topRow < term.rows && before[topRow] === after[topRow]) {
+          topRow += 1;
+        }
+        let botRow = term.rows - 1;
+        while (botRow >= topRow && before[botRow] === after[botRow]) {
+          botRow -= 1;
+        }
+        if (topRow <= botRow) {
+          sel.tuiBoundaryDir = 0;
+          const maxShift = Math.min(10, botRow - topRow + 1);
+          if (sel.pendingTuiScrollDir > 0) {
+            let bestK = 1;
+            let bestMatches = 0;
+            for (let k = 1; k <= maxShift; k += 1) {
+              let matches = 0;
+              for (let r = topRow; r <= botRow - k; r += 1) {
+                if (before[r + k].trim().length > 0 && before[r + k] === after[r]) {
+                  matches += 1;
+                }
+              }
+              if (matches > bestMatches) {
+                bestMatches = matches;
+                bestK = k;
+              }
+            }
+            const k = bestMatches >= 1 ? bestK : 1;
+            sel.pendingTuiBeforeLines = null;
+            if (sel.tuiAnchor.direction !== "up" && sel.tuiAnchor.row >= topRow) {
+              const nextRow = sel.tuiAnchor.row - k;
+              if (nextRow < topRow) {
+                const offEnd = Math.min(botRow, topRow + k - 1);
+                for (let r = sel.tuiAnchor.row; r <= offEnd; r += 1) {
+                  sel.tuiPrefixLines.push(
+                    r === sel.tuiAnchor.row
+                      ? before[r].slice(sel.tuiAnchor.col)
+                      : before[r]
+                  );
+                }
+                sel.tuiAnchor.row = topRow;
+                sel.tuiAnchor.col = 0;
+              } else {
+                sel.tuiAnchor.row = nextRow;
+              }
+            }
+          } else if (sel.pendingTuiScrollDir < 0) {
+            let bestK = 1;
+            let bestMatches = 0;
+            for (let k = 1; k <= maxShift; k += 1) {
+              let matches = 0;
+              for (let r = topRow + k; r <= botRow; r += 1) {
+                if (before[r - k].trim().length > 0 && before[r - k] === after[r]) {
+                  matches += 1;
+                }
+              }
+              if (matches > bestMatches) {
+                bestMatches = matches;
+                bestK = k;
+              }
+            }
+            const k = bestMatches >= 1 ? bestK : 1;
+            sel.pendingTuiBeforeLines = null;
+            if (sel.tuiAnchor.direction === "up" && sel.tuiAnchor.row <= botRow) {
+              const nextRow = sel.tuiAnchor.row + k;
+              if (nextRow > botRow) {
+                const offStart = Math.max(topRow, botRow - k + 1);
+                const chunk: string[] = [];
+                for (let r = offStart; r <= sel.tuiAnchor.row; r += 1) {
+                  chunk.push(
+                    r === sel.tuiAnchor.row
+                      ? before[r].slice(0, sel.tuiAnchor.col)
+                      : before[r]
+                  );
+                }
+                sel.tuiSuffixLines = [...chunk, ...sel.tuiSuffixLines];
+                sel.tuiAnchor.row = botRow;
+                sel.tuiAnchor.col = term.cols;
+              } else {
+                sel.tuiAnchor.row = nextRow;
+              }
+            }
+          }
+          const selService = (term as unknown as XtermInternal)._core
+            ?._selectionService;
+          if (selService?._model) {
+            selService._model.selectionStart = [
+              sel.tuiAnchor.col,
+              sel.tuiAnchor.row,
+            ];
+          }
+          extendSelectionAtPointer();
+          recordSelectionRange(entry);
+          composeSelectionText(entry);
+        } else {
+          sel.tuiBoundaryDir = sel.pendingTuiScrollDir;
+          sel.pendingTuiBeforeLines = null;
+        }
+      }
+    });
+
+    const handleWheelCapture = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      if (e.deltaY === 0) return;
+      const dir: -1 | 1 = e.deltaY < 0 ? -1 : 1;
+      const steps =
+        e.deltaMode === 1
+          ? Math.max(1, Math.min(5, Math.round(Math.abs(e.deltaY))))
+          : Math.max(1, Math.min(4, Math.round(Math.abs(e.deltaY) / 36)));
+
+      if (sel.isPointerSelecting) {
+        e.preventDefault();
+        e.stopPropagation();
+        sel.hasDragged = true;
+        sel.tuiBoundaryDir = 0;
+        if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
+          term.scrollLines(dir * steps);
+          window.requestAnimationFrame(() => {
+            extendSelectionAtPointer();
+            recordSelectionRange(entry);
+            composeSelectionText(entry);
+          });
+        } else {
+          sendTuiScrollAndTrackSelection(dir, steps);
+        }
+        return;
+      }
+
+      if (
+        term.buffer.active.type === "normal" &&
+        term.buffer.active.baseY > 0 &&
+        term.modes.mouseTrackingMode !== "none" &&
+        term.hasSelection()
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        term.scrollLines(dir * steps);
+      }
+    };
+    host.addEventListener("wheel", handleWheelCapture, {
+      capture: true,
+      passive: false,
+    });
+
+    const edgeScrollTimer = window.setInterval(() => {
+      if (!sel.isPointerSelecting || !sel.hasDragged) return;
+      const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
+      const rect = screenEl.getBoundingClientRect();
+      const edgeZone = 4;
+      const dir: -1 | 0 | 1 =
+        sel.lastClientY < rect.top + edgeZone
+          ? -1
+          : sel.lastClientY > rect.bottom - edgeZone
+            ? 1
+            : 0;
+      if (dir === 0) {
+        sel.tuiBoundaryDir = 0;
+        return;
+      }
+
+      if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
+        const fast =
+          sel.lastClientY < rect.top - 10 || sel.lastClientY > rect.bottom + 10
+            ? 3
+            : 1;
+        term.scrollLines(dir * fast);
+        extendSelectionAtPointer();
+        recordSelectionRange(entry);
+        composeSelectionText(entry);
+      } else if (
+        (term.buffer.active.type === "alternate" ||
+          term.modes.mouseTrackingMode !== "none") &&
+        sel.tuiBoundaryDir !== dir &&
+        !sel.pendingTuiBeforeLines
+      ) {
+        sendTuiScrollAndTrackSelection(dir, 1);
+      }
+    }, 80);
 
     const dataDisposable = term.onData((data) => {
       void ptyWrite(paneId, data);
@@ -418,11 +933,19 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (resizeRafId !== null) {
         window.cancelAnimationFrame(resizeRafId);
       }
+      window.clearInterval(edgeScrollTimer);
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste, true);
-      host.removeEventListener("mousedown", handleMouseCapture, true);
-      host.removeEventListener("mouseup", handleMouseCapture, true);
+      host.removeEventListener("copy", handleDomCopy, true);
+      host.removeEventListener("mousedown", handleMouseDownCapture, true);
+      host.removeEventListener("mousemove", handleMouseMoveCapture, true);
+      host.removeEventListener("mouseup", handleMouseUpCapture, true);
+      host.removeEventListener("wheel", handleWheelCapture, true);
+      window.removeEventListener("mousemove", handleWindowMouseMove);
+      window.removeEventListener("mouseup", handleWindowMouseUp);
       textarea?.removeEventListener("focus", handleTextareaFocus);
+      selDisposable.dispose();
+      writeParsedDisposable.dispose();
       dataDisposable.dispose();
       terminalRegistry.delete(paneId);
       term.dispose();

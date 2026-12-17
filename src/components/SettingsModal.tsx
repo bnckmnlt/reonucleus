@@ -980,7 +980,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         scratchpad, and AI
                       </p>
                     </div>
-                    <span className="version-pill">v0.3.2</span>
+                    <span className="version-pill">v0.3.3</span>
                   </div>
                   {onOpenOnboarding && (
                     <div className="setting-row">
