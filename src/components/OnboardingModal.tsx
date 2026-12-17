@@ -131,7 +131,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         </div>
                         {tool.installed ? (
                           <span className="tool-installed-badge">
-                            <Check size={12} aria-hidden="true" />
+                            <Check size={13} aria-hidden="true" />
                             Installed
                           </span>
                         ) : (
@@ -167,7 +167,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             className="onboarding-primary-btn"
             onClick={handleInstallAndStart}
           >
-            <Download size={14} aria-hidden="true" />
+            <Download size={15} aria-hidden="true" />
             <span>
               {selectedTools.length > 0
                 ? `Install Selected (${selectedTools.length}) & Start`

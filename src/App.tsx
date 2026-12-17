@@ -127,16 +127,6 @@ const FLOATING_PIN_OPTIONS: {
   { id: "bottom-right", label: "Pin bottom-right" },
 ];
 
-function isValidFloatingPin(val: unknown): val is FloatingPinPosition {
-  return (
-    val === "center" ||
-    val === "top-left" ||
-    val === "top-right" ||
-    val === "bottom-left" ||
-    val === "bottom-right"
-  );
-}
-
 function clampFloatingSize(size: { w: number; h: number }): {
   w: number;
   h: number;
@@ -236,21 +226,6 @@ function parseSavedSessions(
         }
       }
 
-      const floatingPin = isValidFloatingPin(s.floatingPin)
-        ? s.floatingPin
-        : undefined;
-      let floatingSize: { w: number; h: number } | undefined;
-      if (
-        s.floatingSize &&
-        typeof s.floatingSize === "object" &&
-        typeof s.floatingSize.w === "number" &&
-        Number.isFinite(s.floatingSize.w) &&
-        typeof s.floatingSize.h === "number" &&
-        Number.isFinite(s.floatingSize.h)
-      ) {
-        floatingSize = clampFloatingSize(s.floatingSize);
-      }
-
       validSessions.push({
         id: s.id,
         name: s.name.trim(),
@@ -260,8 +235,6 @@ function parseSavedSessions(
         floatingVisible: false,
         createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
         ...(paneCwds ? { paneCwds } : {}),
-        ...(floatingPin ? { floatingPin } : {}),
-        ...(floatingSize ? { floatingSize } : {}),
       });
     }
 
@@ -394,6 +367,7 @@ export const App: React.FC = () => {
   const [sessionCommands, setSessionCommands] = useState<string[]>([]);
 
   const saveTimerRef = useRef<number | null>(null);
+  const configSaveDebounceRef = useRef<number | null>(null);
   const sessionsHydratedRef = useRef(false);
   const sessionsSaveTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -584,6 +558,8 @@ export const App: React.FC = () => {
             ...sess,
             floatingPaneId: null,
             floatingVisible: false,
+            floatingPin: undefined,
+            floatingSize: undefined,
           };
         }
 
@@ -677,22 +653,38 @@ export const App: React.FC = () => {
     ]);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (configSaveDebounceRef.current) {
+        window.clearTimeout(configSaveDebounceRef.current);
+      }
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleUpdateConfig = useCallback((patch: Partial<AppConfig>) => {
     setConfig((prev) => {
       const next = { ...prev, ...patch };
-      void saveConfig(next)
-        .then(() => {
-          setSaveStatus("saved");
-          if (saveTimerRef.current) {
-            window.clearTimeout(saveTimerRef.current);
-          }
-          saveTimerRef.current = window.setTimeout(() => {
-            setSaveStatus("idle");
-          }, 1800);
-        })
-        .catch(() => {
-          setSaveStatus("error");
-        });
+      if (configSaveDebounceRef.current) {
+        window.clearTimeout(configSaveDebounceRef.current);
+      }
+      configSaveDebounceRef.current = window.setTimeout(() => {
+        void saveConfig(next)
+          .then(() => {
+            setSaveStatus("saved");
+            if (saveTimerRef.current) {
+              window.clearTimeout(saveTimerRef.current);
+            }
+            saveTimerRef.current = window.setTimeout(() => {
+              setSaveStatus("idle");
+            }, 1800);
+          })
+          .catch(() => {
+            setSaveStatus("error");
+          });
+      }, 180);
       return next;
     });
   }, []);
@@ -1159,6 +1151,8 @@ export const App: React.FC = () => {
             ...sess,
             floatingPaneId: floatId,
             floatingVisible: true,
+            floatingPin: undefined,
+            floatingSize: undefined,
           };
         }
         willShow = !sess.floatingVisible;
@@ -1389,7 +1383,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Sessions overlay (default Ctrl+O)
+      // Sessions overlay (default Ctrl+Shift+O)
       if (matchesShortcut(e, getShortcut(config, "sessions"))) {
         e.preventDefault();
         e.stopPropagation();
@@ -1590,8 +1584,8 @@ export const App: React.FC = () => {
             className={`topbar-session-pill${
               activeModal === "sessions" ? " is-active" : ""
             }`}
-            title="Sessions (Ctrl+O)"
-            aria-label={`Session ${activeSession.name}, open sessions (Ctrl+O)`}
+            title={`Sessions (${getShortcut(config, "sessions")})`}
+            aria-label={`Session ${activeSession.name}, open sessions (${getShortcut(config, "sessions")})`}
             onClick={() => {
               setAiBarOpen(false);
               setActiveModal((prev) =>
@@ -1897,7 +1891,7 @@ export const App: React.FC = () => {
                         }
                       >
                         <div className="floating-pane-title">
-                          <AppWindow size={13} aria-hidden="true" />
+                          <AppWindow size={15} aria-hidden="true" />
                           <span>Floating Scratchpad</span>
                           <span className="floating-pane-hint">Alt+F</span>
                         </div>
@@ -1940,7 +1934,7 @@ export const App: React.FC = () => {
                                     handleSetFloatingPin(sess.id, opt.id)
                                   }
                                 >
-                                  <Icon size={12} aria-hidden="true" />
+                                  <Icon size={15} aria-hidden="true" />
                                 </button>
                               );
                             })}
@@ -1952,7 +1946,7 @@ export const App: React.FC = () => {
                             title="Minimize (Alt+F)"
                             onClick={handleToggleFloating}
                           >
-                            <Minus size={14} aria-hidden="true" />
+                            <Minus size={15} aria-hidden="true" />
                           </button>
                           <button
                             type="button"
@@ -1961,7 +1955,7 @@ export const App: React.FC = () => {
                             title="Close pane (Alt+W)"
                             onClick={handleCloseFloating}
                           >
-                            <X size={14} aria-hidden="true" />
+                            <X size={15} aria-hidden="true" />
                           </button>
                         </div>
                       </header>
@@ -2014,7 +2008,7 @@ export const App: React.FC = () => {
             aria-label="Search terminal output"
           >
             <Search
-              size={14}
+              size={15}
               className="terminal-search-icon"
               aria-hidden="true"
             />
@@ -2071,7 +2065,7 @@ export const App: React.FC = () => {
                 title="Previous match (Shift+Enter)"
                 onClick={() => handleRunSearch("prev")}
               >
-                <ChevronUp size={14} aria-hidden="true" />
+                <ChevronUp size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -2080,7 +2074,7 @@ export const App: React.FC = () => {
                 title="Next match (Enter)"
                 onClick={() => handleRunSearch("next")}
               >
-                <ChevronDown size={14} aria-hidden="true" />
+                <ChevronDown size={16} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -2089,7 +2083,7 @@ export const App: React.FC = () => {
                 title="Close (Esc)"
                 onClick={handleCloseSearch}
               >
-                <X size={14} aria-hidden="true" />
+                <X size={15} aria-hidden="true" />
               </button>
             </div>
           </div>

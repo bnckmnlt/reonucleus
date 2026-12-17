@@ -24,7 +24,7 @@ export const DEFAULT_SHORTCUTS: Record<ShortcutActionId, string> = {
   focus_prev_pane: "Alt+H",
   focus_next_pane: "Alt+L",
   toggle_floating: "Alt+F",
-  sessions: "Ctrl+O",
+  sessions: "Ctrl+Shift+O",
   lock_mode: "Ctrl+G",
   ai_bar: "Alt+A",
   history: "Ctrl+R",

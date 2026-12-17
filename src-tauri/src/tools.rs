@@ -172,16 +172,150 @@ const MAX_CLIPBOARD_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 const MAX_CLIPBOARD_TEXT_BYTES: usize = 5 * 1024 * 1024;
 static CLIPBOARD_IMAGE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-#[tauri::command]
-pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
-    use std::fs::OpenOptions;
-    use std::io::Write;
+pub enum ClipboardPasteAction {
+    SendCtrlV,
+    PasteText(String),
+    Empty,
+}
+
+pub fn find_preferred_text_mime<'a>(types: &[&'a str]) -> Option<&'a str> {
+    const PRIORITY: &[&str] = &[
+        "text/plain;charset=utf-8",
+        "text/plain;charset=UTF-8",
+        "text/plain",
+        "UTF8_STRING",
+        "STRING",
+        "TEXT",
+    ];
+    for &wanted in PRIORITY {
+        if let Some(&found) = types.iter().find(|&&t| t == wanted) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn find_preferred_image_mime<'a>(types: &[&'a str]) -> Option<(&'a str, &'static str)> {
+    const PRIORITY: &[(&str, &str)] = &[
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/jpg", "jpg"),
+        ("image/webp", "webp"),
+        ("image/gif", "gif"),
+        ("image/bmp", "bmp"),
+    ];
+    for &(wanted, ext) in PRIORITY {
+        if let Some(&found) = types.iter().find(|&&t| t == wanted) {
+            return Some((found, ext));
+        }
+    }
+    types
+        .iter()
+        .find(|&&t| t.starts_with("image/") && !t.contains("svg") && !t.contains("xml"))
+        .map(|&t| (t, "png"))
+}
+
+pub fn looks_like_binary_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.iter().take(512).any(|&b| b == 0)
+}
+
+fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
+    let h = (hi as char).to_digit(16)?;
+    let l = (lo as char).to_digit(16)?;
+    Some(((h << 4) | l) as u8)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let raw = input.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let decoded = if raw[i] == b'%' && i + 2 < raw.len() {
+            decode_hex_pair(raw[i + 1], raw[i + 2])
+        } else {
+            None
+        };
+        if let Some(byte) = decoded {
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(raw[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_file_uri_list(raw: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let rest = if let Some(r) = trimmed.strip_prefix("file://localhost") {
+            r
+        } else if let Some(r) = trimmed.strip_prefix("file://") {
+            r
+        } else {
+            continue;
+        };
+        #[cfg(windows)]
+        let rest = {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 3
+                && bytes[0] == b'/'
+                && bytes[1].is_ascii_alphabetic()
+                && bytes[2] == b':'
+            {
+                &rest[1..]
+            } else {
+                rest
+            }
+        };
+        let decoded = percent_decode_utf8(rest);
+        if !decoded.is_empty() {
+            paths.push(decoded);
+        }
+    }
+    paths
+}
+
+pub fn format_paste_path(path: &str) -> String {
+    if !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '\\' | '.' | '_' | '-' | ':'))
+    {
+        return path.to_string();
+    }
+    #[cfg(unix)]
+    {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", path.replace('"', "\"\""))
+    }
+}
+
+pub fn sanitize_paste_text(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "")
+        .replace("\x1b[201~", "")
+        .replace("\u{009b}201~", "")
+        .trim_end_matches(['\n', '\r'])
+        .to_string()
+}
+
+fn next_clipboard_image_path(ext: &str) -> std::path::PathBuf {
     use std::sync::atomic::Ordering;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
-        return Err("Clipboard image exceeds 20 MB limit".to_string());
-    }
 
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -189,8 +323,21 @@ pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
         .unwrap_or(0);
     let pid = std::process::id();
     let seq = CLIPBOARD_IMAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-    let path = env::temp_dir().join(format!("reonucleus-paste-{ts}-{pid}-{seq}.png"));
+    env::temp_dir().join(format!("reonucleus-paste-{ts}-{pid}-{seq}.{ext}"))
+}
 
+pub fn save_clipboard_image_ext(bytes: &[u8], ext: &str) -> Result<String, String> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    if bytes.is_empty() {
+        return Err("Clipboard image is empty".to_string());
+    }
+    if bytes.len() > MAX_CLIPBOARD_IMAGE_BYTES {
+        return Err("Clipboard image exceeds 20 MB limit".to_string());
+    }
+
+    let path = next_clipboard_image_path(ext);
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -201,20 +348,33 @@ pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
     let mut file = opts
         .open(&path)
         .map_err(|e| format!("failed to write clipboard image: {e}"))?;
-    file.write_all(&bytes)
+    file.write_all(bytes)
         .map_err(|e| format!("failed to write clipboard image: {e}"))?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn save_clipboard_image(bytes: Vec<u8>) -> Result<String, String> {
+    save_clipboard_image_ext(&bytes, "png")
 }
 
 fn run_clipboard_write(cmd: &str, args: &[&str], text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(cmd)
+    let mut command = Command::new(cmd);
+    command
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+
+    let mut child = command
         .spawn()
         .map_err(|_| "Failed to start clipboard command".to_string())?;
 
@@ -270,41 +430,294 @@ pub fn clipboard_write_text(text: String) -> Result<(), String> {
     }
 }
 
-#[tauri::command]
-pub fn clipboard_read_text() -> Result<String, String> {
+#[cfg(unix)]
+enum UnixClipboardBackend {
+    WlPaste,
+    Xclip,
+    Xsel,
+}
+
+#[cfg(unix)]
+fn detect_unix_clipboard_backend() -> Result<UnixClipboardBackend, String> {
+    if env::var_os("WAYLAND_DISPLAY").is_some() && is_installed("wl-paste") {
+        Ok(UnixClipboardBackend::WlPaste)
+    } else if is_installed("xclip") {
+        Ok(UnixClipboardBackend::Xclip)
+    } else if is_installed("xsel") {
+        Ok(UnixClipboardBackend::Xsel)
+    } else {
+        Err("No system clipboard tool found".to_string())
+    }
+}
+
+#[cfg(unix)]
+fn unix_clipboard_list_types(backend: &UnixClipboardBackend) -> Result<Vec<String>, String> {
     use std::process::Command;
 
-    #[cfg(unix)]
-    let (cmd, args): (&str, &[&str]) =
-        if env::var_os("WAYLAND_DISPLAY").is_some() && is_installed("wl-paste") {
-            ("wl-paste", &["--no-newline"])
-        } else if is_installed("xclip") {
-            ("xclip", &["-selection", "clipboard", "-o"])
-        } else if is_installed("xsel") {
-            ("xsel", &["--clipboard", "--output"])
-        } else {
-            return Err("No system clipboard tool found".to_string());
-        };
+    let out = match backend {
+        UnixClipboardBackend::WlPaste => Command::new("wl-paste").arg("--list-types").output(),
+        UnixClipboardBackend::Xclip => Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "TARGETS", "-o"])
+            .output(),
+        UnixClipboardBackend::Xsel => return Ok(Vec::new()),
+    }
+    .map_err(|_| "Failed to read from system clipboard".to_string())?;
 
-    #[cfg(windows)]
-    let (cmd, args): (&str, &[&str]) = (
-        "powershell.exe",
-        &[
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-Clipboard -Raw",
-        ],
-    );
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
 
-    let out = Command::new(cmd)
-        .args(args)
-        .output()
-        .map_err(|_| "Failed to read from system clipboard".to_string())?;
+#[cfg(unix)]
+fn unix_clipboard_read_mime(
+    backend: &UnixClipboardBackend,
+    mime: &str,
+    no_newline: bool,
+) -> Result<Vec<u8>, String> {
+    use std::process::Command;
+
+    let out = match backend {
+        UnixClipboardBackend::WlPaste => {
+            let mut cmd = Command::new("wl-paste");
+            if no_newline {
+                cmd.arg("--no-newline");
+            }
+            cmd.args(["--type", mime]).output()
+        }
+        UnixClipboardBackend::Xclip => Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", mime, "-o"])
+            .output(),
+        UnixClipboardBackend::Xsel => Command::new("xsel")
+            .args(["--clipboard", "--output"])
+            .output(),
+    }
+    .map_err(|_| "Failed to read from system clipboard".to_string())?;
+
     if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout)
     } else {
         Err("Clipboard command exited with error".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn clipboard_read_text() -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        let backend = detect_unix_clipboard_backend()?;
+        let bytes = match backend {
+            UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
+                let types = unix_clipboard_list_types(&backend)?;
+                let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+                let Some(mime) = find_preferred_text_mime(&type_refs) else {
+                    return Ok(String::new());
+                };
+                unix_clipboard_read_mime(&backend, mime, true)?
+            }
+            UnixClipboardBackend::Xsel => unix_clipboard_read_mime(&backend, "", true)?,
+        };
+        if looks_like_binary_image(&bytes) {
+            return Ok(String::new());
+        }
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let out = Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .args([
+                "-Sta",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; if ([Windows.Forms.Clipboard]::ContainsText()) { [Console]::Out.Write([Windows.Forms.Clipboard]::GetText()) }",
+            ])
+            .output()
+            .map_err(|_| "Failed to read from system clipboard".to_string())?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err("Clipboard command exited with error".to_string())
+        }
+    }
+}
+
+#[cfg(unix)]
+fn try_read_unix_uri_list(backend: &UnixClipboardBackend, type_refs: &[&str]) -> Option<String> {
+    let &uri_mime = type_refs
+        .iter()
+        .find(|&&t| t.eq_ignore_ascii_case("text/uri-list"))?;
+    let raw = unix_clipboard_read_mime(backend, uri_mime, true).ok()?;
+    let raw_str = String::from_utf8_lossy(&raw);
+    let existing: Vec<String> = parse_file_uri_list(&raw_str)
+        .into_iter()
+        .filter(|p| std::path::Path::new(p).exists())
+        .map(|p| format_paste_path(&p))
+        .collect();
+    if existing.is_empty() {
+        None
+    } else {
+        Some(existing.join(" "))
+    }
+}
+
+pub fn read_clipboard_for_paste(
+    interactive_cli: bool,
+    shell_pid: Option<u32>,
+) -> Result<ClipboardPasteAction, String> {
+    #[cfg(unix)]
+    {
+        let _ = shell_pid;
+        let backend = detect_unix_clipboard_backend()?;
+        match backend {
+            UnixClipboardBackend::WlPaste | UnixClipboardBackend::Xclip => {
+                let types = unix_clipboard_list_types(&backend)?;
+                let type_refs: Vec<&str> = types.iter().map(String::as_str).collect();
+
+                if let Some(joined) = try_read_unix_uri_list(&backend, &type_refs) {
+                    return Ok(ClipboardPasteAction::PasteText(joined));
+                }
+
+                let text_mime = find_preferred_text_mime(&type_refs);
+                let image_mime = find_preferred_image_mime(&type_refs);
+
+                match (image_mime, text_mime) {
+                    (Some((mime, ext)), None) => {
+                        if interactive_cli {
+                            return Ok(ClipboardPasteAction::SendCtrlV);
+                        }
+                        let bytes = unix_clipboard_read_mime(&backend, mime, false)?;
+                        let saved_path = save_clipboard_image_ext(&bytes, ext)?;
+                        Ok(ClipboardPasteAction::PasteText(format_paste_path(
+                            &saved_path,
+                        )))
+                    }
+                    (_, Some(mime)) => {
+                        let bytes = unix_clipboard_read_mime(&backend, mime, true)?;
+                        if looks_like_binary_image(&bytes) {
+                            return Ok(ClipboardPasteAction::Empty);
+                        }
+                        let text = String::from_utf8_lossy(&bytes).into_owned();
+                        if text.is_empty() {
+                            Ok(ClipboardPasteAction::Empty)
+                        } else {
+                            Ok(ClipboardPasteAction::PasteText(text))
+                        }
+                    }
+                    _ => Ok(ClipboardPasteAction::Empty),
+                }
+            }
+            UnixClipboardBackend::Xsel => {
+                let text = clipboard_read_text()?;
+                if text.is_empty() {
+                    Ok(ClipboardPasteAction::Empty)
+                } else {
+                    Ok(ClipboardPasteAction::PasteText(text))
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+
+        let img_path = next_clipboard_image_path("png");
+        let img_path_str = img_path.to_string_lossy().into_owned();
+        let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+if ([Windows.Forms.Clipboard]::ContainsFileDropList()) {
+  $files = [Windows.Forms.Clipboard]::GetFileDropList()
+  if ($files.Count -gt 0) {
+    [Console]::Out.Write("FILES:")
+    [Console]::Out.Write(($files -join "`n"))
+    exit 0
+  }
+}
+if ([Windows.Forms.Clipboard]::ContainsText()) {
+  [Console]::Out.Write("TEXT:")
+  [Console]::Out.Write([Windows.Forms.Clipboard]::GetText())
+  exit 0
+}
+if ([Windows.Forms.Clipboard]::ContainsImage()) {
+  $isCli = ($env:REONUCLEUS_IS_CLI -eq '1')
+  $pidVal = 0
+  [void][int]::TryParse($env:REONUCLEUS_SHELL_PID, [ref]$pidVal)
+  if (-not $isCli -and $pidVal -gt 0) {
+    $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $pidVal AND Name <> 'conhost.exe' AND Name <> 'OpenConsole.exe'" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($child -ne $null) { $isCli = $true }
+  }
+  if ($isCli) {
+    [Console]::Out.Write("CTRL_V")
+    exit 0
+  }
+  $img = [Windows.Forms.Clipboard]::GetImage()
+  if ($img -ne $null) {
+    $img.Save($env:REONUCLEUS_IMG_PATH, [System.Drawing.Imaging.ImageFormat]::Png)
+    $img.Dispose()
+    [Console]::Out.Write("SAVED")
+    exit 0
+  }
+}
+"#;
+        let out = Command::new("powershell.exe")
+            .creation_flags(0x08000000)
+            .env("REONUCLEUS_IS_CLI", if interactive_cli { "1" } else { "0" })
+            .env("REONUCLEUS_SHELL_PID", shell_pid.unwrap_or(0).to_string())
+            .env("REONUCLEUS_IMG_PATH", &img_path_str)
+            .args(["-Sta", "-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .map_err(|_| "Failed to read from system clipboard".to_string())?;
+
+        if !out.status.success() {
+            return Err("Clipboard command exited with error".to_string());
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(rest) = stdout.strip_prefix("FILES:") {
+            let paths: Vec<String> = rest
+                .lines()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(format_paste_path)
+                .collect();
+            if paths.is_empty() {
+                return Ok(ClipboardPasteAction::Empty);
+            }
+            return Ok(ClipboardPasteAction::PasteText(paths.join(" ")));
+        }
+        if let Some(rest) = stdout.strip_prefix("TEXT:") {
+            if rest.is_empty() {
+                return Ok(ClipboardPasteAction::Empty);
+            }
+            return Ok(ClipboardPasteAction::PasteText(rest.to_string()));
+        }
+        if stdout == "CTRL_V" {
+            return Ok(ClipboardPasteAction::SendCtrlV);
+        }
+        if stdout == "SAVED" {
+            let meta = std::fs::metadata(&img_path)
+                .map_err(|e| format!("failed to stat clipboard image: {e}"))?;
+            if meta.len() == 0 || meta.len() > MAX_CLIPBOARD_IMAGE_BYTES as u64 {
+                let _ = std::fs::remove_file(&img_path);
+                return Err("Clipboard image size invalid".to_string());
+            }
+            return Ok(ClipboardPasteAction::PasteText(format_paste_path(
+                &img_path_str,
+            )));
+        }
+        Ok(ClipboardPasteAction::Empty)
     }
 }
 
@@ -339,5 +752,59 @@ mod tests {
         let oversized = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
         let err = clipboard_write_text(oversized).unwrap_err();
         assert_eq!(err, "Clipboard text exceeds 5 MB limit");
+    }
+
+    #[test]
+    fn find_preferred_text_mime_prioritizes_plain_text_and_rejects_html_or_image() {
+        assert_eq!(
+            find_preferred_text_mime(&["image/png", "text/html", "TARGETS"]),
+            None
+        );
+        assert_eq!(
+            find_preferred_text_mime(&["text/plain", "text/plain;charset=utf-8", "UTF8_STRING"]),
+            Some("text/plain;charset=utf-8")
+        );
+    }
+
+    #[test]
+    fn find_preferred_image_mime_detects_supported_formats() {
+        assert_eq!(
+            find_preferred_image_mime(&["text/html", "image/png"]),
+            Some(("image/png", "png"))
+        );
+        assert_eq!(
+            find_preferred_image_mime(&["image/jpeg"]),
+            Some(("image/jpeg", "jpg"))
+        );
+        assert_eq!(
+            find_preferred_image_mime(&["image/webp"]),
+            Some(("image/webp", "webp"))
+        );
+    }
+
+    #[test]
+    fn looks_like_binary_image_catches_headers_and_nul_bytes() {
+        assert!(looks_like_binary_image(b"\x89PNG\r\n\x1a\nrest"));
+        assert!(looks_like_binary_image(b"\xff\xd8\xff\xe0"));
+        assert!(looks_like_binary_image(b"RIFF1234WEBP"));
+        assert!(looks_like_binary_image(b"hello\x00world"));
+        assert!(!looks_like_binary_image("hello utf-8 🚀".as_bytes()));
+    }
+
+    #[test]
+    fn parse_file_uri_list_decodes_file_uris_and_ignores_urls_and_comments() {
+        let raw = "# comment\r\nhttps://ui-sdk.dev\r\nfile:///home/user/My%20Shot.png\r\n";
+        assert_eq!(
+            parse_file_uri_list(raw),
+            vec!["/home/user/My Shot.png".to_string()]
+        );
+    }
+
+    #[test]
+    fn sanitize_paste_text_strips_bracketed_end_and_trailing_newlines() {
+        assert_eq!(
+            sanitize_paste_text("echo hi\r\n\x1b[201~\u{009b}201~\n\r"),
+            "echo hi"
+        );
     }
 }

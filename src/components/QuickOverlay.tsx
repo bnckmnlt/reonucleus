@@ -72,6 +72,8 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const cancelRenameRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const scrollViaKeyboardRef = useRef(false);
+  const lastPointerRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 });
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -233,6 +235,8 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
   }, [query, props.mode]);
 
   useEffect(() => {
+    if (!scrollViaKeyboardRef.current) return;
+    scrollViaKeyboardRef.current = false;
     const activeEl = listRef.current?.querySelector<HTMLElement>(
       `[data-row-index="${activeIndex}"]`
     );
@@ -295,6 +299,7 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       if (rows.length > 0) {
+        scrollViaKeyboardRef.current = true;
         setActiveIndex((prev) => (prev + 1) % rows.length);
       }
       return;
@@ -303,6 +308,7 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
     if (e.key === "ArrowUp") {
       e.preventDefault();
       if (rows.length > 0) {
+        scrollViaKeyboardRef.current = true;
         setActiveIndex((prev) => (prev - 1 + rows.length) % rows.length);
       }
       return;
@@ -353,7 +359,7 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
       >
         <div className="quick-search-bar">
           <Search
-            size={16}
+            size={17}
             className="quick-search-icon"
             aria-hidden="true"
           />
@@ -443,17 +449,28 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                   aria-selected={selected}
                   data-row-index={idx}
                   className={`quick-row${selected ? " is-selected" : ""}`}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onMouseMove={(e) => {
+                    if (
+                      e.clientX === lastPointerRef.current.x &&
+                      e.clientY === lastPointerRef.current.y
+                    ) {
+                      return;
+                    }
+                    lastPointerRef.current = { x: e.clientX, y: e.clientY };
+                    if (!selected) {
+                      setActiveIndex(idx);
+                    }
+                  }}
                   onClick={() => executeRow(row, false)}
                 >
                   <div className="quick-row-lead">
                     <span className="quick-row-icon" aria-hidden="true">
                       {isHistory ? (
-                        <History size={14} />
+                        <History size={16} />
                       ) : row.isCreate ? (
-                        <Plus size={14} />
+                        <Plus size={16} />
                       ) : (
-                        <Layers size={14} />
+                        <Layers size={16} />
                       )}
                     </span>
                     <div className="quick-row-text">
@@ -522,7 +539,7 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                     )}
                     {row.isCurrent && (
                       <span className="quick-tag is-accent">
-                        <Check size={11} aria-hidden="true" />
+                        <Check size={13} aria-hidden="true" />
                         Active
                       </span>
                     )}
@@ -541,7 +558,7 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                             }
                           }}
                         >
-                          <Pencil size={13} aria-hidden="true" />
+                          <Pencil size={15} aria-hidden="true" />
                         </button>
                       )}
                     {props.mode === "sessions" &&
@@ -560,12 +577,12 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
                             }
                           }}
                         >
-                          <Trash2 size={13} aria-hidden="true" />
+                          <Trash2 size={15} aria-hidden="true" />
                         </button>
                       )}
                     {selected && (
                       <CornerDownLeft
-                        size={13}
+                        size={15}
                         className="quick-enter-hint"
                         aria-hidden="true"
                       />

@@ -9,7 +9,7 @@ A compact (~4.7 MB), fast, cross-platform Rust + Tauri v2 smart terminal with ne
 ## Features
 
 - **Rust + Tauri v2 Native Engine**: Uses `portable-pty` (Linux PTY & Windows ConPTY) with a 32 KB UTF-8-safe read buffer and OS-native WebView (WebKitGTK / WebView2) — no Electron bloat.
-- **Nested Binary Split Tiling & Persistent Workspaces**: True Zellij/tmux-style nested splits (`Ctrl+P` → `r` right, `d` down, `x` close, `w` float), tabs (`Alt+T`, `Alt+←`/`→`), and renameable persistent sessions (`Ctrl+O`) restored automatically across restarts.
+- **Nested Binary Split Tiling & Persistent Workspaces**: True Zellij/tmux-style nested splits (`Ctrl+P` → `r` right, `d` down, `x` close, `w` float), tabs (`Alt+T`, `Alt+←`/`→`), and renameable persistent sessions (`Ctrl+Shift+O`, conflict-free with `Ctrl+O` expand in `agy`/`claude`) restored automatically across restarts.
 - **Instant Overlays & Full-Scrollback Search**:
   - `Ctrl+Shift+F` — Search across the full 5,000-line scrollback buffer with match highlights, case-sensitive & regex toggles (never conflicts with `Ctrl+F` in `claude`/`agy`/`bash`)
   - `Ctrl+R` — Fuzzy command history (`~/.bash_history`, `~/.zsh_history`, PowerShell PSReadLine)
@@ -22,7 +22,7 @@ A compact (~4.7 MB), fast, cross-platform Rust + Tauri v2 smart terminal with ne
   - Nerd Font–compatible terminal font selector (`JetBrainsMono`, `FiraCode`, `CaskaydiaCove`, `GeistMono`, `MesloLGS`, `Hack`).
   - Rebindable keyboard shortcuts with live duplicate/conflict detection.
   - Auto-detected shell selector (Windows: PowerShell 7, Windows PowerShell, Git Bash, WSL, cmd; Linux: Bash, Zsh, Fish, Nushell).
-- **Clipboard Image Paste & First-Launch Setup**: Paste screenshots directly into AI CLIs (`claude`, `agy`) on Linux & Windows, plus one-click tool detection (`starship`, `zoxide`, `fzf`, `ollama`, `claude`).
+- **Clipboard Image Paste & First-Launch Setup**: Native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V` / Right-Click Paste) and file drag-and-drop across AI CLIs (`agy`, `claude`, `codex`) and shells on Linux & Windows, plus one-click tool detection (`starship`, `zoxide`, `fzf`, `ollama`, `claude`).
 
 ## Security
 
@@ -75,7 +75,7 @@ reonucleus --restore-default  # Revert to default terminal
 | `Ctrl+P` then `r`/`d`/`x`/`w`/`h`/`l` | Zellij-style Pane chord mode |
 | `Ctrl+Shift+T` then `n`/`x`/`h`/`l`/`1-9` | Zellij-style Tab chord mode |
 | `Alt+F` | Toggle floating terminal pane |
-| `Ctrl+O` | Sessions switcher (with inline rename) |
+| `Ctrl+Shift+O` | Sessions switcher (with inline rename) |
 | `Ctrl+G` | Toggle Lock mode (pass all keys to TUI apps) |
 | `Alt+A` | AI Command Bar (`Enhance Prompt` / `Suggest Cmd` / `Ask AI`) |
 | `Ctrl+R` | Fuzzy command history |

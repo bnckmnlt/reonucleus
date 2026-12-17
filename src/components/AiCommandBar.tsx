@@ -224,7 +224,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
               aria-label="Close AI Command Bar"
               onClick={onClose}
             >
-              <X size={15} aria-hidden="true" />
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -266,7 +266,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
 
             {loading ? (
               <div className="ai-loading-pill" role="status" aria-live="polite">
-                <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+                <Loader2 size={15} className="spin-icon" aria-hidden="true" />
                 <span>{formatElapsed(liveMs)}</span>
               </div>
             ) : (
@@ -279,7 +279,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                 }
               >
                 <span>Generate</span>
-                <CornerDownLeft size={13} aria-hidden="true" />
+                <CornerDownLeft size={15} aria-hidden="true" />
               </button>
             )}
           </div>
@@ -331,9 +331,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                     onClick={handleCopy}
                   >
                     {copied ? (
-                      <Check size={13} aria-hidden="true" />
+                      <Check size={15} aria-hidden="true" />
                     ) : (
-                      <Copy size={13} aria-hidden="true" />
+                      <Copy size={15} aria-hidden="true" />
                     )}
                     <span>{copied ? "Copied" : "Copy"}</span>
                   </button>
@@ -342,7 +342,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                     className="secondary-pill-btn"
                     onClick={() => onInsertText(response.text)}
                   >
-                    <TerminalSquare size={13} aria-hidden="true" />
+                    <TerminalSquare size={15} aria-hidden="true" />
                     <span>Insert</span>
                   </button>
                   {mode === "cmd" && (
@@ -351,7 +351,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                       className="primary-pill-btn"
                       onClick={() => onRunText(response.text)}
                     >
-                      <Play size={13} aria-hidden="true" />
+                      <Play size={15} aria-hidden="true" />
                       <span>Run</span>
                     </button>
                   )}

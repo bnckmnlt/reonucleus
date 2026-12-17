@@ -94,6 +94,7 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
   ) {
     for (const [k, v] of Object.entries(base.shortcuts)) {
       if (typeof k === "string" && typeof v === "string" && v.trim()) {
+        if (k === "sessions" && v.trim().toLowerCase() === "ctrl+o") continue;
         shortcuts[k] = v.trim();
       }
     }
@@ -282,6 +283,33 @@ export async function readTextFromClipboard(): Promise<string> {
   return "";
 }
 
+export async function ptyPaste(
+  id: string,
+  isTui: boolean,
+  bracketed: boolean
+): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    await invoke<string>("pty_paste", { id, isTui, bracketed });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function onFileDrop(
+  handler: (paths: string[]) => void
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<{ paths?: string[] }>("tauri://drag-drop", (e) => {
+      if (Array.isArray(e.payload?.paths) && e.payload.paths.length > 0) {
+        handler(e.payload.paths);
+      }
+    });
+  }
+  return () => {};
+}
+
 export async function listShells(): Promise<ShellOption[]> {
   if (isTauriRuntime()) {
     return invoke<ShellOption[]>("list_shells");
@@ -428,7 +456,7 @@ export async function ptyWrite(id: string, data: string): Promise<void> {
       } else if (cmd === "help") {
         emitPreviewOutput(
           id,
-          "Shortcuts: Alt+T tab · Alt+N split · Alt+F float · Alt+A AI · Ctrl+R history · Ctrl+O sessions · Alt+, settings\r\n" +
+          "Shortcuts: Alt+T tab · Alt+N split · Alt+F float · Alt+A AI · Ctrl+R history · Ctrl+Shift+O sessions · Alt+, settings\r\n" +
             PROMPT
         );
       } else if (cmd.length > 0) {

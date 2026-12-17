@@ -5,6 +5,9 @@ import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
 import {
   copyTextToClipboard,
+  isTauriRuntime,
+  onFileDrop,
+  ptyPaste,
   ptyResize,
   ptySpawn,
   ptyWrite,
@@ -123,6 +126,34 @@ interface TerminalPaneProps {
   initialCwd?: string | null;
 }
 
+let activeDropPaneId: string | null = null;
+let fileDropListenerBound = false;
+
+function formatDroppedPath(p: string): string {
+  if (/^[A-Za-z0-9_./:\\-]+$/.test(p)) return p;
+  if (p.includes("\\") || /^[A-Za-z]:/.test(p)) {
+    return `"${p.replace(/"/g, '""')}"`;
+  }
+  return `'${p.replace(/'/g, "'\\''")}'`;
+}
+
+function bindGlobalFileDrop(): void {
+  if (fileDropListenerBound || !isTauriRuntime()) return;
+  fileDropListenerBound = true;
+  void onFileDrop((paths) => {
+    if (!activeDropPaneId) return;
+    const formatted = sanitizeBracketedPaste(paths.map(formatDroppedPath).join(" "));
+    if (!formatted) return;
+    const entry = terminalRegistry.get(activeDropPaneId);
+    const bracketed = entry ? entry.term.modes.bracketedPasteMode : true;
+    void ptyWrite(
+      activeDropPaneId,
+      bracketed ? `\x1b[200~${formatted}\x1b[201~` : formatted
+    );
+    entry?.term.focus();
+  });
+}
+
 async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
   try {
     const buf = await blob.arrayBuffer();
@@ -130,7 +161,12 @@ async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
     const path = await saveClipboardImage(bytes);
     if (!path) return false;
     const formatted = path.includes(" ") ? `"${path}"` : path;
-    void ptyWrite(paneId, formatted);
+    const entry = terminalRegistry.get(paneId);
+    const bracketed = entry?.term.modes.bracketedPasteMode !== false;
+    void ptyWrite(
+      paneId,
+      bracketed ? `\x1b[200~${formatted}\x1b[201~` : formatted
+    );
     return true;
   } catch {
     return false;
@@ -145,6 +181,18 @@ export function sanitizeBracketedPaste(text: string): string {
 }
 
 async function pasteFromClipboard(paneId: string): Promise<void> {
+  const entry = terminalRegistry.get(paneId);
+  const isTui = entry
+    ? entry.term.buffer.active.type === "alternate" ||
+      entry.term.modes.mouseTrackingMode !== "none"
+    : false;
+  const bracketed = entry ? entry.term.modes.bracketedPasteMode : true;
+  if (isTauriRuntime()) {
+    if (await ptyPaste(paneId, isTui, bracketed)) {
+      return;
+    }
+  }
+
   if (typeof navigator.clipboard?.read === "function") {
     try {
       const items = await navigator.clipboard.read();
@@ -169,7 +217,10 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
       .replace(/[\r\n]+$/, "")
       .replace(/\r/g, "");
     if (!sanitized) return;
-    void ptyWrite(paneId, `\x1b[200~${sanitized}\x1b[201~`);
+    void ptyWrite(
+      paneId,
+      bracketed ? `\x1b[200~${sanitized}\x1b[201~` : sanitized
+    );
   } catch {
     // Ignore clipboard permission errors
   }
@@ -287,6 +338,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (item.type.startsWith("image/")) {
+          if (isTauriRuntime()) {
+            e.preventDefault();
+            e.stopPropagation();
+            void pasteFromClipboard(paneId);
+            return;
+          }
           const file = item.getAsFile();
           if (file) {
             e.preventDefault();
@@ -296,7 +353,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         }
       }
     };
-    host.addEventListener("paste", handleDomPaste);
+    host.addEventListener("paste", handleDomPaste, true);
 
     const handleMouseCapture = (e: MouseEvent) => {
       if (e.button === 2 && !e.shiftKey) {
@@ -362,7 +419,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         window.cancelAnimationFrame(resizeRafId);
       }
       observer.disconnect();
-      host.removeEventListener("paste", handleDomPaste);
+      host.removeEventListener("paste", handleDomPaste, true);
       host.removeEventListener("mousedown", handleMouseCapture, true);
       host.removeEventListener("mouseup", handleMouseCapture, true);
       textarea?.removeEventListener("focus", handleTextareaFocus);
@@ -422,6 +479,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
   useEffect(() => {
     if (isActive && isVisible) {
+      activeDropPaneId = paneId;
+      bindGlobalFileDrop();
       const entry = terminalRegistry.get(paneId);
       if (entry) {
         const id = window.requestAnimationFrame(() => {
@@ -437,6 +496,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       className={`terminal-pane${isSplit ? " is-split" : ""}${
         isSplit && isActive ? " is-active-split" : ""
       }`}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
       onMouseDown={() => {
         if (!isActive) {
           onFocus();

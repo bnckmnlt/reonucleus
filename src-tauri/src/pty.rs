@@ -214,6 +214,109 @@ pub fn pty_write(state: State<'_, PtyManager>, id: String, data: String) -> Resu
     session.writer.flush().map_err(|e| format!("flush failed: {e}"))
 }
 
+#[cfg(target_os = "linux")]
+fn linux_proc_has_foreground_child(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    let mut fields = rest.split_whitespace();
+    let Some(pgrp) = fields.nth(2).and_then(|s| s.parse::<i32>().ok()) else {
+        return false;
+    };
+    let Some(tpgid) = fields.nth(2).and_then(|s| s.parse::<i32>().ok()) else {
+        return false;
+    };
+    tpgid > 0 && tpgid != pgrp
+}
+
+fn session_has_foreground_child(session: &PtySession) -> bool {
+    #[cfg(unix)]
+    {
+        if let Some(fg_pgid) = session
+            .master
+            .process_group_leader()
+            .filter(|&pgid| pgid > 0)
+        {
+            return Some(fg_pgid as u32) != session.pid;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = session.pid {
+            return linux_proc_has_foreground_child(pid);
+        }
+        false
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = session;
+        false
+    }
+}
+
+#[tauri::command]
+pub fn pty_paste(
+    state: State<'_, PtyManager>,
+    id: String,
+    is_tui: bool,
+    bracketed: bool,
+) -> Result<String, String> {
+    let (interactive_cli, shell_pid) = {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        let session = sessions
+            .get(&id)
+            .ok_or_else(|| format!("unknown pty session: {id}"))?;
+        (
+            is_tui || session_has_foreground_child(session),
+            session.pid,
+        )
+    };
+
+    match crate::tools::read_clipboard_for_paste(interactive_cli, shell_pid)? {
+        crate::tools::ClipboardPasteAction::SendCtrlV => {
+            let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+            let session = sessions
+                .get_mut(&id)
+                .ok_or_else(|| format!("unknown pty session: {id}"))?;
+            session
+                .writer
+                .write_all(b"\x16")
+                .map_err(|e| format!("write failed: {e}"))?;
+            session
+                .writer
+                .flush()
+                .map_err(|e| format!("flush failed: {e}"))?;
+            Ok("cli_image".to_string())
+        }
+        crate::tools::ClipboardPasteAction::PasteText(raw) => {
+            let sanitized = crate::tools::sanitize_paste_text(&raw);
+            if sanitized.is_empty() {
+                return Ok("empty".to_string());
+            }
+            let payload = if bracketed {
+                format!("\x1b[200~{sanitized}\x1b[201~")
+            } else {
+                sanitized
+            };
+            let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+            let session = sessions
+                .get_mut(&id)
+                .ok_or_else(|| format!("unknown pty session: {id}"))?;
+            session
+                .writer
+                .write_all(payload.as_bytes())
+                .map_err(|e| format!("write failed: {e}"))?;
+            session
+                .writer
+                .flush()
+                .map_err(|e| format!("flush failed: {e}"))?;
+            Ok("text".to_string())
+        }
+        crate::tools::ClipboardPasteAction::Empty => Ok("empty".to_string()),
+    }
+}
+
 #[tauri::command]
 pub fn pty_resize(
     state: State<'_, PtyManager>,

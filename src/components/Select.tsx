@@ -142,7 +142,7 @@ export const Select: React.FC<SelectProps> = ({
       >
         <span className="custom-select-label">{selectedLabel}</span>
         <ChevronDown
-          size={compact ? 13 : 14}
+          size={compact ? 14 : 15}
           className="custom-select-chevron"
           aria-hidden="true"
         />
@@ -181,7 +181,7 @@ export const Select: React.FC<SelectProps> = ({
                   onClick={() => selectAt(idx)}
                 >
                   <span>{opt.label}</span>
-                  {isSelected && <Check size={13} aria-hidden="true" />}
+                  {isSelected && <Check size={14} aria-hidden="true" />}
                 </button>
               );
             })}

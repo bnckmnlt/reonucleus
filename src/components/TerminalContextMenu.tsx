@@ -150,7 +150,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         disabled={!hasSelection}
         onClick={onCopy}
       >
-        <Copy size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Copy size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Copy</span>
         <span className="terminal-ctx-shortcut">Ctrl+Shift+C</span>
       </button>
@@ -161,7 +161,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onPaste}
       >
-        <ClipboardPaste size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <ClipboardPaste size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Paste</span>
         <span className="terminal-ctx-shortcut">Ctrl+Shift+V</span>
       </button>
@@ -173,7 +173,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         disabled={!hasSelection}
         onClick={onEnhanceInAi}
       >
-        <Sparkles size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Sparkles size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Enhance in AI…</span>
         <span className="terminal-ctx-shortcut">Alt+A</span>
       </button>
@@ -186,7 +186,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onCopyVisibleScreen}
       >
-        <FileText size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <FileText size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Copy Visible Screen</span>
       </button>
 
@@ -196,7 +196,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onSelectAll}
       >
-        <TextSelect size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <TextSelect size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Select All</span>
       </button>
 
@@ -208,7 +208,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         onClick={onToggleTuiMouseSelection}
       >
         <span className="terminal-ctx-icon" aria-hidden="true">
-          {tuiMouseSelection ? <Check size={14} /> : null}
+          {tuiMouseSelection ? <Check size={15} /> : null}
         </span>
         <span className="terminal-ctx-label">Mouse Selection in CLI Apps</span>
       </button>
@@ -221,7 +221,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onFind}
       >
-        <Search size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Search size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Find in Terminal…</span>
         <span className="terminal-ctx-shortcut">Ctrl+Shift+F</span>
       </button>
@@ -232,7 +232,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onSplitRight}
       >
-        <Columns2 size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Columns2 size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Split Right</span>
         <span className="terminal-ctx-shortcut">Alt+N</span>
       </button>
@@ -243,7 +243,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onSplitDown}
       >
-        <Rows2 size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Rows2 size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Split Down</span>
         <span className="terminal-ctx-shortcut">Alt+Shift+N</span>
       </button>
@@ -254,7 +254,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item"
         onClick={onClearTerminal}
       >
-        <Eraser size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <Eraser size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Clear Terminal</span>
       </button>
 
@@ -264,7 +264,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         className="terminal-ctx-item is-danger"
         onClick={onClosePane}
       >
-        <X size={14} className="terminal-ctx-icon" aria-hidden="true" />
+        <X size={15} className="terminal-ctx-icon" aria-hidden="true" />
         <span className="terminal-ctx-label">Close Pane</span>
         <span className="terminal-ctx-shortcut">Alt+W</span>
       </button>

@@ -313,7 +313,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               >
                 {saveStatus === "saved" && (
                   <>
-                    <Check size={12} aria-hidden="true" />
+                    <Check size={14} aria-hidden="true" />
                     <span>Saved</span>
                   </>
                 )}
@@ -574,7 +574,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 className="theme-selected-check"
                                 aria-hidden="true"
                               >
-                                <Check size={13} />
+                                <Check size={15} />
                               </span>
                             )}
                           </div>
@@ -865,7 +865,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onUpdateConfig({ shortcuts: {} });
                     }}
                   >
-                    <RotateCcw size={13} aria-hidden="true" />
+                    <RotateCcw size={14} aria-hidden="true" />
                     <span>Reset defaults</span>
                   </button>
                 </div>
@@ -897,7 +897,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   role="alert"
                                   title={`Conflicts with ${conflictWith}`}
                                 >
-                                  <AlertTriangle size={12} aria-hidden="true" />
+                                  <AlertTriangle size={14} aria-hidden="true" />
                                   <span>Conflicts with {conflictWith}</span>
                                 </span>
                               )}
@@ -980,7 +980,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         scratchpad, and AI
                       </p>
                     </div>
-                    <span className="version-pill">v0.3.1</span>
+                    <span className="version-pill">v0.3.2</span>
                   </div>
                   {onOpenOnboarding && (
                     <div className="setting-row">
