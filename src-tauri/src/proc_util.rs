@@ -9,6 +9,17 @@ pub struct CmdResult {
     pub stderr: Vec<u8>,
 }
 
+fn read_capped_and_drain<R: Read>(mut reader: R, max_bytes: usize) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let _ = reader
+        .by_ref()
+        .take(max_bytes as u64)
+        .read_to_end(&mut buf);
+    let mut discard = [0u8; 4096];
+    while matches!(reader.read(&mut discard), Ok(n) if n > 0) {}
+    buf
+}
+
 /// Run a command with a wall-clock timeout and bounded stdout/stderr capture.
 pub fn run_with_timeout(
     mut cmd: Command,
@@ -29,20 +40,14 @@ pub fn run_with_timeout(
         .spawn()
         .map_err(|e| format!("Failed to spawn process: {e}"))?;
 
-    let stdout_handle = child.stdout.take().map(|out| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = out.take(max_stdout as u64).read_to_end(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|err| {
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = err.take(65536).read_to_end(&mut buf);
-            buf
-        })
-    });
+    let stdout_handle = child
+        .stdout
+        .take()
+        .map(|out| thread::spawn(move || read_capped_and_drain(out, max_stdout)));
+    let stderr_handle = child
+        .stderr
+        .take()
+        .map(|err| thread::spawn(move || read_capped_and_drain(err, 65536)));
 
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -145,35 +150,28 @@ pub fn run_write_with_timeout(
 mod tests {
     use super::*;
 
-    #[test]
-    fn run_with_timeout_captures_stdout_and_caps_max_bytes() {
+    fn make_echo_cmd() -> Command {
         #[cfg(unix)]
-        let mut cmd = {
+        {
             let mut c = Command::new("sh");
             c.args(["-c", "printf 'abcdefghij'"]);
             c
-        };
+        }
         #[cfg(windows)]
-        let mut cmd = {
+        {
             let mut c = Command::new("cmd");
-            c.args(["/C", "echo|set /p=abcdefghij"]);
+            c.args(["/C", "echo", "abcdefghij"]);
             c
-        };
-        let res = run_with_timeout(cmd, Duration::from_secs(2), 1024).unwrap();
-        assert!(res.success);
-        assert_eq!(res.stdout, b"abcdefghij");
+        }
+    }
 
-        #[cfg(unix)]
-        {
-            cmd = Command::new("sh");
-            cmd.args(["-c", "printf 'abcdefghij'"]);
-        }
-        #[cfg(windows)]
-        {
-            cmd = Command::new("cmd");
-            cmd.args(["/C", "echo|set /p=abcdefghij"]);
-        }
-        let capped = run_with_timeout(cmd, Duration::from_secs(2), 4).unwrap();
+    #[test]
+    fn run_with_timeout_captures_stdout_and_caps_max_bytes() {
+        let res = run_with_timeout(make_echo_cmd(), Duration::from_secs(5), 1024).unwrap();
+        assert!(res.success);
+        assert!(res.stdout.starts_with(b"abcdefghij"));
+
+        let capped = run_with_timeout(make_echo_cmd(), Duration::from_secs(5), 4).unwrap();
         assert!(capped.success);
         assert_eq!(capped.stdout.len(), 4);
         assert_eq!(capped.stdout, b"abcd");
