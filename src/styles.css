@@ -874,6 +874,7 @@ button {
   padding-inline: var(--space-3);
   border-block-end: var(--border-hairline) solid var(--color-border-hairline);
   background-color: var(--color-surface-card);
+  cursor: grab;
 }
 
 .floating-pane-title {
@@ -914,6 +915,83 @@ button {
 .floating-win-btn.is-close:hover {
   color: var(--color-danger-text);
   background-color: var(--color-danger-bg);
+}
+
+.floating-size-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding-inline: var(--space-1-5);
+  border-radius: var(--radius-xs);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  background-color: var(--color-surface-pill);
+}
+
+.floating-size-pill:hover {
+  color: var(--color-text-primary);
+  background-color: var(--color-surface-pill-hover);
+}
+
+.floating-pin-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-xs);
+  background-color: var(--color-surface-pill);
+}
+
+.floating-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--color-text-muted);
+}
+
+.floating-pin-btn:hover {
+  color: var(--color-text-primary);
+  background-color: var(--color-surface-pill-hover);
+}
+
+.floating-pin-btn.is-active {
+  color: var(--color-accent);
+  background-color: var(--color-accent-soft);
+}
+
+.floating-resize-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  z-index: 2;
+}
+
+.floating-resize-handle.is-nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.floating-resize-handle.is-ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.floating-resize-handle.is-sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.floating-resize-handle.is-se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
 }
 
 .floating-pane-body {
@@ -2167,6 +2245,7 @@ label.setting-row-title {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  inset: 50% auto auto 50%;
   transform: translate(-50%, -50%) scale(0.96);
   transition:
     opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -2177,11 +2256,46 @@ label.setting-row-title {
   -webkit-backdrop-filter: blur(16px);
 }
 
+.floating-pane-window.is-resizing {
+  transition: none !important;
+}
+
 .floating-pane-window.is-open {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
   transform: translate(-50%, -50%) scale(1);
+}
+
+.floating-pane-window[data-pin="top-left"] {
+  inset: 14px auto auto 14px;
+  transform-origin: top left;
+  transform: scale(0.96);
+}
+
+.floating-pane-window[data-pin="top-right"] {
+  inset: 14px 14px auto auto;
+  transform-origin: top right;
+  transform: scale(0.96);
+}
+
+.floating-pane-window[data-pin="bottom-left"] {
+  inset: auto auto 14px 14px;
+  transform-origin: bottom left;
+  transform: scale(0.96);
+}
+
+.floating-pane-window[data-pin="bottom-right"] {
+  inset: auto 14px 14px auto;
+  transform-origin: bottom right;
+  transform: scale(0.96);
+}
+
+.floating-pane-window[data-pin="top-left"].is-open,
+.floating-pane-window[data-pin="top-right"].is-open,
+.floating-pane-window[data-pin="bottom-left"].is-open,
+.floating-pane-window[data-pin="bottom-right"].is-open {
+  transform: scale(1);
 }
 
 @keyframes overlay-fade-in {

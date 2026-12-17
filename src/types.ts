@@ -91,6 +91,13 @@ export interface TerminalTab {
   activePaneId: string;
 }
 
+export type FloatingPinPosition =
+  | "center"
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right";
+
 export interface TerminalSession {
   id: string;
   name: string;
@@ -98,6 +105,8 @@ export interface TerminalSession {
   activeTabId: string;
   floatingPaneId: string | null;
   floatingVisible: boolean;
+  floatingPin?: FloatingPinPosition;
+  floatingSize?: { w: number; h: number };
   createdAt: number;
   paneCwds?: Record<string, string>;
 }

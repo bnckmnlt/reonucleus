@@ -2,8 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppWindow,
+  ArrowDownLeft,
+  ArrowDownRight,
+  ArrowUpLeft,
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
+  CircleDot,
   Columns2,
   Layers,
   Lock,
@@ -58,6 +63,7 @@ import type {
   ActiveModal,
   AiMode,
   AppConfig,
+  FloatingPinPosition,
   SettingsSection,
   SplitDirection,
   SplitNode,
@@ -108,6 +114,44 @@ function bumpIdSeqFromNode(node: SplitNode): void {
   bumpIdSeqFromId(node.id);
   bumpIdSeqFromNode(node.first);
   bumpIdSeqFromNode(node.second);
+}
+
+const FLOATING_PIN_OPTIONS: {
+  id: FloatingPinPosition;
+  label: string;
+}[] = [
+  { id: "top-left", label: "Pin top-left" },
+  { id: "top-right", label: "Pin top-right" },
+  { id: "center", label: "Pin center" },
+  { id: "bottom-left", label: "Pin bottom-left" },
+  { id: "bottom-right", label: "Pin bottom-right" },
+];
+
+function isValidFloatingPin(val: unknown): val is FloatingPinPosition {
+  return (
+    val === "center" ||
+    val === "top-left" ||
+    val === "top-right" ||
+    val === "bottom-left" ||
+    val === "bottom-right"
+  );
+}
+
+function clampFloatingSize(size: { w: number; h: number }): {
+  w: number;
+  h: number;
+} {
+  return {
+    w: Math.min(96, Math.max(28, Math.round(size.w))),
+    h: Math.min(94, Math.max(24, Math.round(size.h))),
+  };
+}
+
+function getDefaultFloatingSize(pin: FloatingPinPosition): {
+  w: number;
+  h: number;
+} {
+  return pin === "center" ? { w: 76, h: 72 } : { w: 46, h: 44 };
 }
 
 function parseSavedSessions(
@@ -192,6 +236,21 @@ function parseSavedSessions(
         }
       }
 
+      const floatingPin = isValidFloatingPin(s.floatingPin)
+        ? s.floatingPin
+        : undefined;
+      let floatingSize: { w: number; h: number } | undefined;
+      if (
+        s.floatingSize &&
+        typeof s.floatingSize === "object" &&
+        typeof s.floatingSize.w === "number" &&
+        Number.isFinite(s.floatingSize.w) &&
+        typeof s.floatingSize.h === "number" &&
+        Number.isFinite(s.floatingSize.h)
+      ) {
+        floatingSize = clampFloatingSize(s.floatingSize);
+      }
+
       validSessions.push({
         id: s.id,
         name: s.name.trim(),
@@ -201,6 +260,8 @@ function parseSavedSessions(
         floatingVisible: false,
         createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
         ...(paneCwds ? { paneCwds } : {}),
+        ...(floatingPin ? { floatingPin } : {}),
+        ...(floatingSize ? { floatingSize } : {}),
       });
     }
 
@@ -300,6 +361,8 @@ export const App: React.FC = () => {
     initialSession.id
   );
   const [floatingFocused, setFloatingFocused] = useState(false);
+  const [isFloatingResizing, setIsFloatingResizing] = useState(false);
+  const floatingPaneRef = useRef<HTMLElement | null>(null);
   const [locked, setLocked] = useState(false);
   const [keyMode, setKeyMode] = useState<"normal" | "pane" | "tab">("normal");
   const [activeModal, setActiveModal] = useState<ActiveModal>("none");
@@ -919,6 +982,167 @@ export const App: React.FC = () => {
     },
     [activeSession, focusActiveTerminal]
   );
+
+  const handleSetFloatingPin = useCallback(
+    (sessionId: string, nextPin: FloatingPinPosition) => {
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== sessionId) return s;
+          const prevPin = s.floatingPin ?? "center";
+          const curSize = s.floatingSize ?? getDefaultFloatingSize(prevPin);
+          let nextSize = s.floatingSize;
+          if (prevPin === "center" && nextPin !== "center") {
+            if (curSize.w === 76 && curSize.h === 72) {
+              nextSize = { w: 46, h: 44 };
+            }
+          } else if (prevPin !== "center" && nextPin === "center") {
+            if (curSize.w === 46 && curSize.h === 44) {
+              nextSize = { w: 76, h: 72 };
+            }
+          }
+          return {
+            ...s,
+            floatingPin: nextPin,
+            ...(nextSize ? { floatingSize: nextSize } : {}),
+          };
+        })
+      );
+    },
+    []
+  );
+
+  const handleResetFloatingSize = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== sessionId) return s;
+        const pin = s.floatingPin ?? "center";
+        return {
+          ...s,
+          floatingSize: getDefaultFloatingSize(pin),
+        };
+      })
+    );
+  }, []);
+
+  const handleFloatingResizeStart = useCallback(
+    (
+      e: React.PointerEvent<HTMLDivElement>,
+      sessionId: string,
+      corner: "nw" | "ne" | "sw" | "se"
+    ) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const stage = e.currentTarget.closest(".terminal-stage");
+      if (!stage) return;
+      const stageRect = stage.getBoundingClientRect();
+      if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+      const sess = sessions.find((s) => s.id === sessionId);
+      if (!sess) return;
+      const pin = sess.floatingPin ?? "center";
+      const startSize = sess.floatingSize ?? getDefaultFloatingSize(pin);
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const scale = pin === "center" ? 2 : 1;
+      const dirX = corner === "ne" || corner === "se" ? 1 : -1;
+      const dirY = corner === "sw" || corner === "se" ? 1 : -1;
+
+      setIsFloatingResizing(true);
+
+      const onMove = (ev: PointerEvent) => {
+        const dxPct =
+          ((ev.clientX - startX) / stageRect.width) * 100 * scale * dirX;
+        const dyPct =
+          ((ev.clientY - startY) / stageRect.height) * 100 * scale * dirY;
+        const nextSize = clampFloatingSize({
+          w: startSize.w + dxPct,
+          h: startSize.h + dyPct,
+        });
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId ? { ...s, floatingSize: nextSize } : s
+          )
+        );
+      };
+
+      const onUp = () => {
+        setIsFloatingResizing(false);
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      };
+
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [sessions]
+  );
+
+  const handleFloatingHeaderPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLElement>, sessionId: string) => {
+      if ((e.target as HTMLElement).closest("button")) return;
+      const stage = e.currentTarget.closest(".terminal-stage");
+      if (!stage) return;
+      e.preventDefault();
+      const startX = e.clientX;
+      const startY = e.clientY;
+
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 10) return;
+        const rect = stage.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const rx = (ev.clientX - rect.left) / rect.width;
+        const ry = (ev.clientY - rect.top) / rect.height;
+        let nextPin: FloatingPinPosition;
+        if (rx >= 0.33 && rx <= 0.67 && ry >= 0.33 && ry <= 0.67) {
+          nextPin = "center";
+        } else if (ry < 0.5) {
+          nextPin = rx < 0.5 ? "top-left" : "top-right";
+        } else {
+          nextPin = rx < 0.5 ? "bottom-left" : "bottom-right";
+        }
+        handleSetFloatingPin(sessionId, nextPin);
+      };
+
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [handleSetFloatingPin]
+  );
+
+  useEffect(() => {
+    const el = floatingPaneRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY < 0 ? 4 : -4;
+      setSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== activeSessionId) return s;
+          const pin = s.floatingPin ?? "center";
+          const cur = s.floatingSize ?? getDefaultFloatingSize(pin);
+          const next = clampFloatingSize({
+            w: cur.w + step,
+            h: e.shiftKey ? cur.h : cur.h + step,
+          });
+          return { ...s, floatingSize: next };
+        })
+      );
+    };
+    el.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    return () => {
+      el.removeEventListener("wheel", onWheel, { capture: true });
+    };
+  }, [
+    activeSessionId,
+    activeSession.floatingPaneId,
+    activeSession.floatingVisible,
+  ]);
 
   const handleToggleFloating = useCallback(() => {
     let targetFocusId = "";
@@ -1647,69 +1871,136 @@ export const App: React.FC = () => {
                 );
               })}
 
-              {sess.floatingPaneId && (
-                <section
-                  className={`floating-pane-window${
-                    isSessionActive && sess.floatingVisible ? " is-open" : ""
-                  }`}
-                  aria-label="Floating scratchpad terminal"
-                  aria-hidden={!(isSessionActive && sess.floatingVisible)}
-                  onMouseDown={() => {
-                    if (!floatingFocused) setFloatingFocused(true);
-                  }}
-                >
-                  <header className="floating-pane-header">
-                    <div className="floating-pane-title">
-                      <AppWindow size={13} aria-hidden="true" />
-                      <span>Floating Scratchpad</span>
-                      <span className="floating-pane-hint">Alt+F</span>
-                    </div>
-                    <div className="floating-pane-actions">
-                      <button
-                        type="button"
-                        className="floating-win-btn"
-                        aria-label="Minimize floating pane"
-                        title="Minimize (Alt+F)"
-                        onClick={handleToggleFloating}
+              {sess.floatingPaneId &&
+                (() => {
+                  const fPin = sess.floatingPin ?? "center";
+                  const fSize =
+                    sess.floatingSize ?? getDefaultFloatingSize(fPin);
+                  return (
+                    <section
+                      ref={isSessionActive ? floatingPaneRef : undefined}
+                      data-pin={fPin}
+                      style={{ width: `${fSize.w}%`, height: `${fSize.h}%` }}
+                      className={`floating-pane-window${
+                        isSessionActive && sess.floatingVisible ? " is-open" : ""
+                      }${isFloatingResizing ? " is-resizing" : ""}`}
+                      aria-label="Floating scratchpad terminal"
+                      aria-hidden={!(isSessionActive && sess.floatingVisible)}
+                      onMouseDown={() => {
+                        if (!floatingFocused) setFloatingFocused(true);
+                      }}
+                    >
+                      <header
+                        className="floating-pane-header"
+                        onPointerDown={(e) =>
+                          handleFloatingHeaderPointerDown(e, sess.id)
+                        }
                       >
-                        <Minus size={14} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="floating-win-btn is-close"
-                        aria-label="Close floating pane"
-                        title="Close pane (Alt+W)"
-                        onClick={handleCloseFloating}
-                      >
-                        <X size={14} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </header>
-                  <div className="floating-pane-body">
-                    <TerminalPane
-                      paneId={sess.floatingPaneId}
-                      config={config}
-                      isActive={
-                        isSessionActive &&
-                        sess.floatingVisible &&
-                        floatingFocused
-                      }
-                      isVisible={isSessionActive && sess.floatingVisible}
-                      isSplit={false}
-                      onFocus={() => setFloatingFocused(true)}
-                      onCommandEntered={(cmd) =>
-                        handleCommandEntered(sess.floatingPaneId!, cmd)
-                      }
-                      onOpenContextMenu={handleOpenContextMenu}
-                      initialCwd={
-                        sess.paneCwds?.[sess.floatingPaneId] ??
-                        sess.paneCwds?.[activeTab.activePaneId] ??
-                        null
-                      }
-                    />
-                  </div>
-                </section>
-              )}
+                        <div className="floating-pane-title">
+                          <AppWindow size={13} aria-hidden="true" />
+                          <span>Floating Scratchpad</span>
+                          <span className="floating-pane-hint">Alt+F</span>
+                        </div>
+                        <div className="floating-pane-actions">
+                          <button
+                            type="button"
+                            className="floating-size-pill"
+                            title="Ctrl+Scroll or drag corners to resize (click to reset)"
+                            onClick={() => handleResetFloatingSize(sess.id)}
+                          >
+                            {Math.round(fSize.w)}×{Math.round(fSize.h)}%
+                          </button>
+                          <div
+                            className="floating-pin-group"
+                            role="group"
+                            aria-label="Pin floating pane position"
+                          >
+                            {FLOATING_PIN_OPTIONS.map((opt) => {
+                              const Icon =
+                                opt.id === "top-left"
+                                  ? ArrowUpLeft
+                                  : opt.id === "top-right"
+                                  ? ArrowUpRight
+                                  : opt.id === "center"
+                                  ? CircleDot
+                                  : opt.id === "bottom-left"
+                                  ? ArrowDownLeft
+                                  : ArrowDownRight;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  className={`floating-pin-btn${
+                                    fPin === opt.id ? " is-active" : ""
+                                  }`}
+                                  title={opt.label}
+                                  aria-label={opt.label}
+                                  aria-pressed={fPin === opt.id}
+                                  onClick={() =>
+                                    handleSetFloatingPin(sess.id, opt.id)
+                                  }
+                                >
+                                  <Icon size={12} aria-hidden="true" />
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <button
+                            type="button"
+                            className="floating-win-btn"
+                            aria-label="Minimize floating pane"
+                            title="Minimize (Alt+F)"
+                            onClick={handleToggleFloating}
+                          >
+                            <Minus size={14} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="floating-win-btn is-close"
+                            aria-label="Close floating pane"
+                            title="Close pane (Alt+W)"
+                            onClick={handleCloseFloating}
+                          >
+                            <X size={14} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </header>
+                      <div className="floating-pane-body">
+                        <TerminalPane
+                          paneId={sess.floatingPaneId}
+                          config={config}
+                          isActive={
+                            isSessionActive &&
+                            sess.floatingVisible &&
+                            floatingFocused
+                          }
+                          isVisible={isSessionActive && sess.floatingVisible}
+                          isSplit={false}
+                          onFocus={() => setFloatingFocused(true)}
+                          onCommandEntered={(cmd) =>
+                            handleCommandEntered(sess.floatingPaneId!, cmd)
+                          }
+                          onOpenContextMenu={handleOpenContextMenu}
+                          initialCwd={
+                            sess.paneCwds?.[sess.floatingPaneId] ??
+                            sess.paneCwds?.[activeTab.activePaneId] ??
+                            null
+                          }
+                        />
+                      </div>
+                      {(["nw", "ne", "sw", "se"] as const).map((corner) => (
+                        <div
+                          key={corner}
+                          className={`floating-resize-handle is-${corner}`}
+                          onPointerDown={(e) =>
+                            handleFloatingResizeStart(e, sess.id, corner)
+                          }
+                          aria-hidden="true"
+                        />
+                      ))}
+                    </section>
+                  );
+                })()}
             </div>
           );
         })}
