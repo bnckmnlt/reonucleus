@@ -191,6 +191,7 @@ pub enum ClipboardPasteAction {
     Empty,
 }
 
+#[cfg(any(unix, test))]
 pub fn find_preferred_text_mime<'a>(types: &[&'a str]) -> Option<&'a str> {
     const PRIORITY: &[&str] = &[
         "text/plain;charset=utf-8",
@@ -208,6 +209,7 @@ pub fn find_preferred_text_mime<'a>(types: &[&'a str]) -> Option<&'a str> {
     None
 }
 
+#[cfg(any(unix, test))]
 pub fn find_preferred_image_mime<'a>(types: &[&'a str]) -> Option<(&'a str, &'static str)> {
     const PRIORITY: &[(&str, &str)] = &[
         ("image/png", "png"),
@@ -228,6 +230,7 @@ pub fn find_preferred_image_mime<'a>(types: &[&'a str]) -> Option<(&'a str, &'st
         .map(|&t| (t, "png"))
 }
 
+#[cfg(any(unix, test))]
 pub fn looks_like_binary_image(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1a\n")
         || bytes.starts_with(b"\xff\xd8\xff")
@@ -237,12 +240,14 @@ pub fn looks_like_binary_image(bytes: &[u8]) -> bool {
         || bytes.iter().take(512).any(|&b| b == 0)
 }
 
+#[cfg(any(unix, test))]
 fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
     let h = (hi as char).to_digit(16)?;
     let l = (lo as char).to_digit(16)?;
     Some(((h << 4) | l) as u8)
 }
 
+#[cfg(any(unix, test))]
 fn percent_decode_utf8(input: &str) -> String {
     let raw = input.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
@@ -264,6 +269,7 @@ fn percent_decode_utf8(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(any(unix, test))]
 pub fn parse_file_uri_list(raw: &str) -> Vec<String> {
     let mut paths = Vec::new();
     for line in raw.lines() {
