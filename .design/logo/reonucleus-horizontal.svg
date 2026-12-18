@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 284 64" fill="none">
+  <title>Reonucleus</title>
+  <style>
+    .rn-word { fill: #0A0A0A; }
+    .rn-accent { fill: #4F46E5; }
+    @media (prefers-color-scheme: dark) {
+      .rn-word { fill: #FAFAFA; }
+      .rn-accent { fill: #818CF8; }
+    }
+  </style>
+  <defs>
+    <mask id="rn-core-cutout">
+      <rect width="256" height="256" fill="#ffffff" />
+      <circle cx="128" cy="128" r="32" fill="#000000" />
+    </mask>
+    <linearGradient id="rn-indigo-core" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#818cf8" />
+      <stop offset="100%" stop-color="#6366f1" />
+    </linearGradient>
+  </defs>
+  <g transform="translate(8 8) scale(0.1875)">
+    <rect x="0" y="0" width="256" height="256" rx="56" fill="#0f1117" />
+    <g mask="url(#rn-core-cutout)">
+      <rect x="36" y="36" width="84" height="184" rx="20" fill="#fafafa" />
+      <rect x="136" y="36" width="84" height="86" rx="20" fill="#fafafa" fill-opacity="0.88" />
+      <rect x="136" y="134" width="84" height="86" rx="20" fill="#fafafa" fill-opacity="0.72" />
+    </g>
+    <circle cx="128" cy="128" r="20" fill="url(#rn-indigo-core)" />
+  </g>
+  <text x="72" y="41" class="rn-word" font-family="'Geist Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="25" font-weight="700" letter-spacing="-0.03em">Reo<tspan class="rn-accent">nucleus</tspan></text>
+</svg>

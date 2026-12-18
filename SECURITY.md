@@ -1,0 +1,49 @@
+# Security Policy
+
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `0.3.x` | Yes |
+| `< 0.3.0` | No (upgrade to `0.3.5+`) |
+
+## Reporting a Vulnerability
+
+Please **do not** open public GitHub issues for suspected security vulnerabilities. Report security findings privately via [GitHub Security Advisories](https://github.com/bnckmnlt/reonucleus/security/advisories/new) with:
+
+1. Affected boundary (React / `@xterm/xterm` UI, Tauri v2 IPC, PTY / shell spawning, clipboard bridge, headless CLI tool installer, or SHA-256 self-updater).
+2. Minimal steps to reproduce or proof-of-concept payload.
+3. Expected vs. actual security impact.
+
+---
+
+## Security &amp; Local Isolation Architecture
+
+Reonucleus runs locally as a native Rust + Tauri v2 desktop terminal and enforces defense-in-depth across its WebView, IPC, PTY, filesystem, and update boundaries:
+
+### 1. Strict Tauri v2 CSP &amp; Least-Privilege Capabilities
+- **Locked Content Security Policy**: [`src-tauri/tauri.conf.json`](./src-tauri/tauri.conf.json) enforces `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost`, blocking remote scripts, external fetches, and inline script execution inside the WebView.
+- **Minimal Window Capabilities**: [`src-tauri/capabilities/default.json`](./src-tauri/capabilities/default.json) grants only frameless window chrome actions (`minimize`, `toggle-maximize`, `is-maximized`, `close`, `start-dragging`) with zero arbitrary WebView shell-execution plugin enabled.
+
+### 2. Terminal Input, Bracketed-Paste &amp; Command Hardening
+- **Bracketed-Paste Sanitization**: Non-executed pastes and AI **Insert** actions strip `\x1b[201~` / `\x9b201~` escape terminators and bare `\r` newlines to prevent paste-jacking breakouts from executing unintended commands.
+- **Guarded AI Execution**: The AI Command Bar&apos;s **Run** button is strictly restricted to `Suggest Cmd` mode; **Enhance Prompt** and **Ask AI** outputs are insert-only and never auto-executed.
+- **Shell, Model &amp; Directory Validation**:
+  - `pty_spawn` only accepts shells present in the system allowlist returned by `list_shells()`.
+  - `ollama_model` rejects leading `-` flag injection and unsafe characters before invoking the local CLI.
+  - Directory jumps (`Alt+Z`, `Alt+C`, session working-directory restore) apply shell-aware quoting across POSIX (`sh`/`bash`/`zsh`/`fish`), PowerShell, `cmd.exe`, and Nushell.
+
+### 3. Owner-Only Local Files, Private Caches &amp; Clipboard Isolation
+- **Private Config &amp; Session State**: `config.json` and `sessions.json` (read-capped at 2 MB) are written with `0o600` owner-only permissions on Unix.
+- **Scoped Temp Image Pastes**: Clipboard image pastes are capped at 20 MB, written atomically with `create_new(true)` and `0o600` permissions on Unix, and automatically pruned after 24 hours.
+- **Private Resumable Download Cache**: Resumable Ollama OCI model blobs live under the user&apos;s private cache directory (`reonucleus/ollama-cache`, created with `0o700` on Unix and symlink checks) rather than shared `/tmp`.
+- **Deadlock-Free Clipboard Bridge**: Wayland `wl-copy` runs with `Stdio::null()` stdout/stderr and returns immediately so WebKitGTK never blocks waiting on self-owned clipboard pipes.
+
+### 4. Bounded Off-Thread Subprocesses, Process-Tree Reaping &amp; Emergency Recovery
+- **Off-Thread Timeouts &amp; Caps**: Clipboard, directory/file walking (`1.8s` deadline, `2,500`-directory cap), history indexing, and AI subprocesses execute inside `tauri::async_runtime::spawn_blocking` via `proc_util::run_with_timeout` (`2.5s` clipboard/zoxide, `45s` AI) with capped pipe draining.
+- **Safe Windows Subprocess Handling**: Windows helpers set `CREATE_NO_WINDOW` (`0x08000000`), pass dynamic paths/URLs through environment variables (`cmd.env(...)`) rather than interpolated shell strings, and use PowerShell 5.1-safe semicolon syntax without `&&`.
+- **Clean Process-Tree Termination &amp; Recovery**: Closing panes terminates the full shell process tree (`-pgid` `SIGHUP` on Unix, `taskkill /T /F` on Windows) and reaps child handles cleanly. Users always retain instant recovery via `Ctrl+Alt+Shift+Q` (**Force Quit**), `Shift+Click` window close, and right-click **Force Reset Pane**.
+
+### 5. Cryptographically Verified Self-Updates &amp; Repository Guardrails
+- **FIPS 180-4 SHA-256 Self-Updater**: [`src-tauri/src/updater.rs`](./src-tauri/src/updater.rs) downloads releases exclusively from `https://github.com/bnckmnlt/reonucleus/releases/download/`, verifies exact byte length, native binary magic headers (`\x7fELF` on Linux, `MZ` on Windows), and a pure-Rust streaming `SHA-256` digest against GitHub&apos;s release asset metadata before atomically swapping the binary (with Windows `.old` rollback and startup cleanup).
+- **Automated Repo &amp; CI Security Gates**: [`.githooks/pre-commit`](./.githooks/pre-commit), [`scripts/check-invariants.mjs`](./scripts/check-invariants.mjs), and [`.github/workflows/release.yml`](./.github/workflows/release.yml) block personal filesystem paths, email addresses, private keys, and secret tokens across all repository files while enforcing manifest/tag parity, `tsc --noEmit`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` on both Linux and Windows.

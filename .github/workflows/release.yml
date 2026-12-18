@@ -26,6 +26,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Verify manifests, tag parity, and repo invariants
         run: node scripts/check-invariants.mjs
+      - name: Verify CHANGELOG.md release notes entry
+        run: node scripts/extract-release-notes.mjs "v$(node -p "require('./package.json').version")" > /dev/null
 
   build-windows:
     needs: [verify-versions]
@@ -89,13 +91,18 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - name: Generate structured GitHub release notes from CHANGELOG.md
+        run: node scripts/extract-release-notes.mjs "${GITHUB_REF_NAME}" release-notes.md
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: Reonucleus ${{ github.ref_name }}
+          body_path: release-notes.md
+          generate_release_notes: false
           files: |
             artifacts/reonucleus-windows-x64.exe
             artifacts/reonucleus-linux-x64
