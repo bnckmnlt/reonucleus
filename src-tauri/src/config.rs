@@ -1,7 +1,17 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn is_valid_hex_color(s: &str) -> bool {
+    s.len() == 7
+        && s.starts_with('#')
+        && s.bytes().skip(1).all(|b| b.is_ascii_hexdigit())
+}
 
 pub const DEFAULT_OLLAMA_MODEL: &str = "qwen3:1.7b";
 
@@ -92,6 +102,23 @@ impl AppConfig {
             default_gradient_intensity()
         };
         self.window_radius = self.window_radius.min(20);
+        if !matches!(self.surface_style.as_str(), "glass" | "solid") {
+            self.surface_style = "glass".to_string();
+        }
+        if !matches!(self.cursor_style.as_str(), "bar" | "block" | "underline") {
+            self.cursor_style = "bar".to_string();
+        }
+        if !matches!(self.ai_backend.as_str(), "ollama" | "auto" | "agy" | "claude") {
+            self.ai_backend = "ollama".to_string();
+        }
+        self.accent_override = self.accent_override.and_then(|raw| {
+            let trimmed = raw.trim();
+            if is_valid_hex_color(trimmed) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        });
         self.shortcuts = self
             .shortcuts
             .into_iter()
@@ -136,29 +163,54 @@ pub fn load_config() -> AppConfig {
     cfg
 }
 
-fn write_private_file(path: &PathBuf, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Target file has no parent directory".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("Failed to create config dir: {e}"))?;
+
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing to write through symlink {}", path.display()));
+        }
     }
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state");
+    let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| format!("Failed to open file: {e}"))?;
+        opts.mode(0o600);
+    }
+
+    let write_res: Result<(), String> = (|| {
+        let mut f = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to create temporary state file: {e}"))?;
         f.write_all(content.as_bytes())
-            .map_err(|e| format!("Failed to write file: {e}"))?;
+            .map_err(|e| format!("Failed to write temporary state file: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to sync temporary state file: {e}"))?;
         Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, content).map_err(|e| format!("Failed to write file: {e}"))
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to atomically commit state file: {err}"));
     }
+    Ok(())
 }
 
 #[tauri::command]
@@ -239,10 +291,35 @@ mod tests {
         let low = AppConfig {
             gradient_intensity: -0.5,
             window_radius: 0,
+            surface_style: "malicious".to_string(),
+            cursor_style: "invalid".to_string(),
+            ai_backend: "rm -rf".to_string(),
+            accent_override: Some("red; background:url(evil)".to_string()),
             ..AppConfig::default()
         }
         .sanitized();
         assert_eq!(low.gradient_intensity, 0.0);
         assert_eq!(low.window_radius, 0);
+        assert_eq!(low.surface_style, "glass");
+        assert_eq!(low.cursor_style, "bar");
+        assert_eq!(low.ai_backend, "ollama");
+        assert_eq!(low.accent_override, None);
+
+        let valid_hex = AppConfig {
+            accent_override: Some(" #6366f1 ".to_string()),
+            ..AppConfig::default()
+        }
+        .sanitized();
+        assert_eq!(valid_hex.accent_override.as_deref(), Some("#6366f1"));
+    }
+
+    #[test]
+    fn atomic_private_write_replaces_existing_file_cleanly() {
+        let temp = crate::installer::TempDirGuard::create().unwrap();
+        let path = temp.path().join("config.json");
+        write_private_file(&path, "{\"v\":1}").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"v\":1}");
+        write_private_file(&path, "{\"v\":2}").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"v\":2}");
     }
 }

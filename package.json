@@ -1,12 +1,12 @@
 {
   "name": "warp-term",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "check": "node scripts/check-invariants.mjs && tsc --noEmit && PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path src-tauri/Cargo.toml && PATH=\"$HOME/.cargo/bin:$PATH\" cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
+    "check": "(git config --local core.hooksPath .githooks 2>/dev/null || true) && node scripts/check-invariants.mjs && tsc --noEmit && PATH=\"$HOME/.cargo/bin:$PATH\" cargo test --manifest-path src-tauri/Cargo.toml --locked && PATH=\"$HOME/.cargo/bin:$PATH\" cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "install:local": "npm run build && touch src-tauri/build.rs && PATH=\"$HOME/.cargo/bin:$PATH\" cargo build --manifest-path src-tauri/Cargo.toml --release && cp src-tauri/target/release/warp-term \"$HOME/.local/bin/reonucleus.new\" && chmod +x \"$HOME/.local/bin/reonucleus.new\" && mv \"$HOME/.local/bin/reonucleus.new\" \"$HOME/.local/bin/reonucleus\""
   },
   "dependencies": {

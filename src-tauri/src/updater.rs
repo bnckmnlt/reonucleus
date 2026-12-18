@@ -436,6 +436,11 @@ fn sha256_reader<R: Read>(mut reader: R) -> Result<String, String> {
     Ok(state.iter().map(|w| format!("{w:08x}")).collect())
 }
 
+pub(crate) fn sha256_file(path: &Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|e| format!("Failed opening file for SHA-256: {e}"))?;
+    sha256_reader(file)
+}
+
 fn has_expected_binary_magic(header: &[u8], is_windows: bool) -> bool {
     if is_windows {
         header.len() >= 2 && header[0] == b'M' && header[1] == b'Z'
@@ -475,9 +480,7 @@ fn verify_downloaded_binary(
     let expected_hex = expected_sha256.ok_or_else(|| {
         "Release asset is missing a valid SHA-256 digest — refusing unverified update".to_string()
     })?;
-    let hash_file =
-        File::open(path).map_err(|e| format!("Failed reopening binary for SHA-256: {e}"))?;
-    let computed = sha256_reader(hash_file)?;
+    let computed = sha256_file(path)?;
     if !computed.eq_ignore_ascii_case(expected_hex) {
         return Err(format!(
             "SHA-256 verification failed (expected {expected_hex}, got {computed})"

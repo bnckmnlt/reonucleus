@@ -54,14 +54,28 @@ export const Select: React.FC<SelectProps> = ({
     const spaceBelow = window.innerHeight - rect.bottom;
     const isUp = dropUp || (spaceBelow < estHeight && rect.top > estHeight);
 
+    const estWidth = Math.max(rect.width, 160);
+    const maxLeft = Math.max(8, window.innerWidth - estWidth - 8);
     setCoords({
       top: isUp ? undefined : rect.bottom + 5,
       bottom: isUp ? window.innerHeight - rect.top + 5 : undefined,
-      left: rect.left,
+      left: Math.min(Math.max(8, rect.left), maxLeft),
       minWidth: rect.width,
       isUp,
     });
   }, [open, dropUp, options.length]);
+
+  useLayoutEffect(() => {
+    if (!open || !coords || !menuRef.current) return;
+    const menuRect = menuRef.current.getBoundingClientRect();
+    const clampedLeft = Math.max(
+      8,
+      Math.min(coords.left, window.innerWidth - menuRect.width - 8)
+    );
+    if (Math.abs(clampedLeft - coords.left) > 1) {
+      setCoords((prev) => (prev ? { ...prev, left: clampedLeft } : prev));
+    }
+  }, [open, coords]);
 
   useEffect(() => {
     if (!open) return;
@@ -77,14 +91,20 @@ export const Select: React.FC<SelectProps> = ({
       }
       setOpen(false);
     };
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) {
+        return;
+      }
+      setOpen(false);
+    };
     const onClose = () => setOpen(false);
 
     window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("scroll", onClose, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", onClose);
     return () => {
       window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("scroll", onClose, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", onClose);
     };
   }, [open, selectedIndex]);

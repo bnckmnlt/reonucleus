@@ -4,9 +4,15 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
 import {
-  copyTextToClipboard,
+  isAiCliLaunchCommand,
+  isAiCliTitle,
+  sanitizeCliCopyTextJs,
+  selectionHasAiCliMarkersJs,
+} from "../treeUtils";
+import {
   isTauriRuntime,
   onFileDrop,
+  ptyCopyText,
   ptyPaste,
   ptyResize,
   ptyRestart,
@@ -39,6 +45,8 @@ interface RegisteredTerminal {
   fit: FitAddon;
   search: SearchAddon;
   sel: PaneSelectionState;
+  title: string;
+  launchedAiCli: boolean;
 }
 
 type XtermInternal = {
@@ -189,6 +197,37 @@ export function isTerminalTui(id: string): boolean {
     : false;
 }
 
+function viewportHasAiCliComposer(term: Terminal): boolean {
+  const buf = term.buffer.active;
+  const rowsToCheck = Math.min(term.rows, 8);
+  const startRow = Math.max(0, term.rows - rowsToCheck);
+  let dividerCount = 0;
+  let hasCliFooter = false;
+
+  for (let r = startRow; r < term.rows; r += 1) {
+    const line = (buf.getLine(buf.baseY + r)?.translateToString(true) ?? "").trim();
+    if (!line) continue;
+    if (/^[─━═]{20,}$/.test(line)) {
+      dividerCount += 1;
+    } else if (
+      line.includes("| ctx ") ||
+      line.includes("? for shortcuts") ||
+      line.includes("shift+tab") ||
+      line.includes("Antigravity CLI") ||
+      line.includes("Claude Code") ||
+      line.includes("Orchestrator (")
+    ) {
+      hasCliFooter = true;
+    }
+  }
+
+  return dividerCount >= 2 || (dividerCount >= 1 && hasCliFooter);
+}
+
+function isTerminalAiCliHint(entry: RegisteredTerminal): boolean {
+  return isAiCliTitle(entry.title) || viewportHasAiCliComposer(entry.term);
+}
+
 export async function restartTerminalPane(
   id: string,
   shell?: string | null,
@@ -198,6 +237,8 @@ export async function restartTerminalPane(
   const entry = terminalRegistry.get(id);
   if (!entry) return;
   clearRetainedSelection(entry.sel);
+  entry.title = "";
+  entry.launchedAiCli = false;
   entry.term.reset();
   try {
     entry.fit.fit();
@@ -229,6 +270,30 @@ export function focusRegisteredTerminal(id: string): void {
 export function getTerminalSelection(id: string): string {
   const entry = terminalRegistry.get(id);
   return entry ? composeSelectionText(entry) : "";
+}
+
+export function getTerminalSelectionForAi(id: string): string {
+  const entry = terminalRegistry.get(id);
+  if (!entry) return "";
+  const raw = composeSelectionText(entry);
+  if (!raw) return "";
+  const isCli =
+    isTerminalAiCliHint(entry) ||
+    entry.launchedAiCli ||
+    selectionHasAiCliMarkersJs(raw);
+  return isCli ? sanitizeCliCopyTextJs(raw) : raw.trim();
+}
+
+export function copyTerminalText(
+  id: string,
+  rawOverride?: string
+): Promise<string> {
+  const entry = terminalRegistry.get(id);
+  const raw = rawOverride ?? (entry ? composeSelectionText(entry) : "");
+  if (!raw) return Promise.resolve("");
+  const cliHint = entry ? isTerminalAiCliHint(entry) : false;
+  const launchedAiCli = entry?.launchedAiCli ?? false;
+  return ptyCopyText(id, raw, cliHint, launchedAiCli);
 }
 
 export function selectAllTerminal(id: string): void {
@@ -434,8 +499,14 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       fit: fitAddon,
       search: searchAddon,
       sel,
+      title: "",
+      launchedAiCli: false,
     };
     terminalRegistry.set(paneId, entry);
+
+    const titleDisposable = term.onTitleChange((nextTitle) => {
+      entry.title = nextTitle;
+    });
 
     let restoringSelection = false;
     const restoreVisualSelectionIfNeeded = () => {
@@ -485,7 +556,20 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (!spawnedRef.current) {
         spawnedRef.current = true;
         lastSizeRef.current = { rows, cols };
-        void ptySpawn(paneId, rows, cols, shellRef.current, initialCwdRef.current);
+        void ptySpawn(
+          paneId,
+          rows,
+          cols,
+          shellRef.current,
+          initialCwdRef.current
+        ).catch((err) => {
+          spawnedRef.current = false;
+          const detail =
+            err instanceof Error ? err.message : String(err ?? "Unknown PTY error");
+          term.writeln(
+            `\r\n\x1b[31m[Reonucleus] Failed to start shell: ${detail}\x1b[0m`
+          );
+        });
       } else if (
         lastSizeRef.current.rows !== rows ||
         lastSizeRef.current.cols !== cols
@@ -511,10 +595,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         e.preventDefault();
         e.stopPropagation();
         if (e.type === "keydown") {
-          const text = getTerminalSelection(paneId);
-          if (text) {
-            void copyTextToClipboard(text);
-          }
+          void copyTerminalText(paneId);
         }
         return false;
       }
@@ -545,12 +626,17 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (isTauriRuntime()) {
         e.preventDefault();
         e.stopPropagation();
-        void copyTextToClipboard(text);
+        void copyTerminalText(paneId, text);
         return;
       }
-      e.clipboardData?.setData("text/plain", text);
+      const isCli =
+        isTerminalAiCliHint(entry) ||
+        entry.launchedAiCli ||
+        selectionHasAiCliMarkersJs(text);
+      const finalText = isCli ? sanitizeCliCopyTextJs(text) : text;
+      e.clipboardData?.setData("text/plain", finalText);
       e.preventDefault();
-      void copyTextToClipboard(text);
+      void copyTerminalText(paneId, text);
     };
     host.addEventListener("copy", handleDomCopy, true);
 
@@ -971,6 +1057,9 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           if (ch === "\r" || ch === "\n") {
             const submitted = lineBufferRef.current.trim();
             if (submitted.length > 0) {
+              if (!isTerminalTui(paneId) && !viewportHasAiCliComposer(term)) {
+                entry.launchedAiCli = isAiCliLaunchCommand(submitted);
+              }
               onCommandEnteredRef.current(submitted);
             }
             lineBufferRef.current = "";
@@ -1020,6 +1109,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       window.removeEventListener("mouseup", handleWindowMouseUp);
       textarea?.removeEventListener("focus", handleTextareaFocus);
       selDisposable.dispose();
+      titleDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
       pendingWrites.delete(paneId);

@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { DEFAULT_CONFIG, FONT_FAMILY_OPTIONS, THEME_PRESETS } from "./themes";
+import {
+  sanitizeCliCopyTextJs,
+  selectionHasAiCliMarkersJs,
+} from "./treeUtils";
 import type {
   AiMode,
   AiResponse,
@@ -486,6 +490,33 @@ export async function readTextFromClipboard(): Promise<string> {
     }
   }
   return "";
+}
+
+export async function ptyCopyText(
+  id: string,
+  text: string,
+  cliHint: boolean,
+  launchedAiCli: boolean
+): Promise<string> {
+  if (!text) return "";
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>("pty_copy_text", {
+        id,
+        text,
+        cliHint,
+        launchedAiCli,
+      });
+    } catch {
+      // Fall through to client clipboard fallback
+    }
+  }
+  const isCli = cliHint || launchedAiCli || selectionHasAiCliMarkersJs(text);
+  const finalText = isCli ? sanitizeCliCopyTextJs(text) : text;
+  if (finalText) {
+    await copyTextToClipboard(finalText);
+  }
+  return finalText;
 }
 
 export async function ptyPaste(

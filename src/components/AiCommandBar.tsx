@@ -73,9 +73,18 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   const [copied, setCopied] = useState(false);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const requestIdRef = useRef(0);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
+    return () => {
+      requestIdRef.current += 1;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -121,6 +130,8 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       inputRef.current?.focus();
       return;
     }
+    const reqId = requestIdRef.current + 1;
+    requestIdRef.current = reqId;
     setValidationError(null);
     setLoading(true);
     setLiveMs(0);
@@ -133,8 +144,10 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
         backend,
         ollamaModel,
       });
+      if (requestIdRef.current !== reqId) return;
       setResponse(res);
     } catch (err) {
+      if (requestIdRef.current !== reqId) return;
       setResponse({
         text:
           err instanceof Error
@@ -145,7 +158,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
         backend: "none",
       });
     } finally {
-      setLoading(false);
+      if (requestIdRef.current === reqId) {
+        setLoading(false);
+      }
     }
   };
 
@@ -154,7 +169,13 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     try {
       await copyTextToClipboard(response.text);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       // Ignore clipboard permission errors
     }

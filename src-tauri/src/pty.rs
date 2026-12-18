@@ -74,6 +74,11 @@ fn signal_pty_process_groups(fg_pgid: Option<i32>, child_pid: Option<u32>) {
     }
 }
 
+#[cfg(any(windows, test))]
+fn is_valid_windows_target_pid(pid: Option<u32>, self_pid: u32) -> Option<u32> {
+    pid.filter(|&p| p > 4 && p != self_pid)
+}
+
 fn terminate_pty_session(session: PtySession, wait_inline: bool) {
     let PtySession {
         master,
@@ -94,7 +99,7 @@ fn terminate_pty_session(session: PtySession, wait_inline: bool) {
         #[cfg(unix)]
         signal_pty_process_groups(fg_pgid, pid);
         #[cfg(windows)]
-        if let Some(p) = pid {
+        if let Some(p) = is_valid_windows_target_pid(pid, std::process::id()) {
             let mut cmd = std::process::Command::new("taskkill.exe");
             cmd.args(["/PID", &p.to_string(), "/T", "/F"]);
             let _ = crate::proc_util::run_with_timeout(
@@ -187,10 +192,13 @@ pub fn pty_spawn(
             let allowed = crate::tools::list_shells_sync()
                 .into_iter()
                 .any(|opt| opt.path == requested);
-            if !allowed {
-                return Err("Unsupported shell selection".to_string());
+            if allowed {
+                requested
+            } else {
+                // Fall back safely if a previously configured shell was uninstalled
+                // or is not in the detected allowlist.
+                default_shell()
             }
-            requested
         }
         None => default_shell(),
     };
@@ -417,6 +425,209 @@ fn session_has_foreground_child(session: &PtySession) -> bool {
         let _ = session;
         false
     }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_fg_pgid(session: &PtySession) -> Option<u32> {
+    if let Some(fg) = session
+        .master
+        .process_group_leader()
+        .filter(|&pgid| pgid > 1)
+    {
+        return u32::try_from(fg).ok();
+    }
+    let pid = session.pid?;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let tpgid = rest.split_whitespace().nth(5)?.parse::<i32>().ok()?;
+    if tpgid > 1 {
+        u32::try_from(tpgid).ok()
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_proc_matches_ai_cli(pid: u32) -> bool {
+    if let Ok(comm) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+        if crate::tools::is_ai_cli_cmdline(&comm) {
+            return true;
+        }
+    }
+    if let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        let cmdline = String::from_utf8_lossy(&bytes);
+        if crate::tools::is_ai_cli_cmdline(&cmdline) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn linux_session_is_ai_cli(session: &PtySession, launched_ai_cli: bool) -> bool {
+    let Some(fg_pid) = linux_fg_pgid(session) else {
+        return false;
+    };
+    // Foreground group equals the shell itself -> plain terminal prompt.
+    if Some(fg_pid) == session.pid {
+        return false;
+    }
+    if linux_proc_matches_ai_cli(fg_pid) {
+        return true;
+    }
+    if let Ok(children) = std::fs::read_to_string(format!("/proc/{fg_pid}/task/{fg_pid}/children")) {
+        for child_pid in children
+            .split_whitespace()
+            .filter_map(|s| s.parse::<u32>().ok())
+        {
+            if linux_proc_matches_ai_cli(child_pid) {
+                return true;
+            }
+        }
+    }
+    launched_ai_cli
+}
+
+#[cfg(windows)]
+fn windows_session_is_ai_cli(shell_pid: Option<u32>, launched_ai_cli: bool) -> bool {
+    use std::collections::{HashSet, VecDeque};
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    let Some(root_pid) = shell_pid else {
+        return false;
+    };
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot.addr() == usize::MAX {
+        return false;
+    }
+
+    let mut entries: Vec<(u32, u32, String)> = Vec::new();
+    let mut entry: ProcessEntry32W = unsafe { zeroed() };
+    entry.dw_size = size_of::<ProcessEntry32W>() as u32;
+
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            let nul_pos = entry
+                .sz_exe_file
+                .iter()
+                .position(|&u| u == 0)
+                .unwrap_or(entry.sz_exe_file.len());
+            let exe = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
+            entries.push((entry.th32_process_id, entry.th32_parent_process_id, exe));
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+
+    let mut visited = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([(root_pid, 0u8)]);
+    let mut has_non_console_child = false;
+
+    while let Some((parent, depth)) = queue.pop_front() {
+        if depth >= 4 {
+            continue;
+        }
+        for (pid, ppid, exe) in &entries {
+            if *ppid != parent || !visited.insert(*pid) {
+                continue;
+            }
+            let lower = exe.to_ascii_lowercase();
+            if lower == "conhost.exe" || lower == "openconsole.exe" {
+                continue;
+            }
+            has_non_console_child = true;
+            if crate::tools::is_ai_cli_cmdline(&lower) {
+                return true;
+            }
+            queue.push_back((*pid, depth + 1));
+        }
+    }
+
+    launched_ai_cli && has_non_console_child
+}
+
+fn session_is_ai_cli(session: &PtySession, launched_ai_cli: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux_session_is_ai_cli(session, launched_ai_cli)
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        session_has_foreground_child(session) && launched_ai_cli
+    }
+    #[cfg(windows)]
+    {
+        windows_session_is_ai_cli(session.pid, launched_ai_cli)
+    }
+}
+
+fn format_copy_payload(text: String, is_cli: bool) -> String {
+    if is_cli {
+        crate::tools::sanitize_cli_copy_text(&text)
+    } else {
+        text
+    }
+}
+
+#[tauri::command]
+pub async fn pty_copy_text(
+    state: State<'_, PtyManager>,
+    id: String,
+    text: String,
+    cli_hint: bool,
+    launched_ai_cli: bool,
+) -> Result<String, String> {
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+
+    let session_cli = state
+        .sessions
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&id).map(|s| session_is_ai_cli(s, launched_ai_cli)))
+        .unwrap_or(false);
+
+    let is_cli = cli_hint || session_cli || crate::tools::selection_has_ai_cli_markers(&text);
+    let final_text = format_copy_payload(text, is_cli);
+    if final_text.is_empty() {
+        return Ok(String::new());
+    }
+
+    let to_copy = final_text.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::tools::clipboard_write_text_sync(to_copy))
+        .await
+        .map_err(|e| format!("copy task failed: {e}"))??;
+    Ok(final_text)
 }
 
 #[tauri::command]
@@ -891,5 +1102,32 @@ mod tests {
             shell_cmd: "/bin/sh".to_string(),
         };
         terminate_pty_session(session, true);
+    }
+
+    #[test]
+    fn format_copy_payload_keeps_plain_terminal_verbatim_and_sanitizes_cli() {
+        let plain = "  echo first  \n    echo second   \n  echo third\n";
+        assert_eq!(format_copy_payload(plain.to_string(), false), plain);
+
+        let cli = "  ● Ran 2 commands (ctrl+o to expand)   \n    finished cleanly   \n";
+        assert_eq!(
+            format_copy_payload(cli.to_string(), true),
+            "● Ran 2 commands\nfinished cleanly"
+        );
+    }
+
+    #[test]
+    fn validates_windows_target_pids() {
+        assert_eq!(is_valid_windows_target_pid(None, 4000), None);
+        assert_eq!(is_valid_windows_target_pid(Some(0), 4000), None);
+        assert_eq!(is_valid_windows_target_pid(Some(4), 4000), None);
+        assert_eq!(is_valid_windows_target_pid(Some(4000), 4000), None);
+        assert_eq!(is_valid_windows_target_pid(Some(4004), 4000), Some(4004));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_toolhelp_snapshot_returns_false_for_idle_pid() {
+        assert!(!windows_session_is_ai_cli(Some(u32::MAX), true));
     }
 }

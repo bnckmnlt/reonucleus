@@ -4,6 +4,24 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.7] - 2026-12-18
+
+### Added
+- **Context-Aware AI CLI Copy Sanitizer (`pty_copy_text`)**: Automatically detects when the foreground process is an AI CLI (`agy`, `claude`, `codex`, `gemini`, `aider`, `goose`, `opencode`, `qwen`, `cline`) and strips TUI chrome—outer `│`/`┃` box borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, full-width horizontal rules, and leading/trailing padding—while preserving fenced code-block indentation. Plain terminal and editor (`vim`/`nano`) copies remain 100% verbatim.
+- **Mechanical `kill` Binary Ban & Locked Cargo Tests**: Added invariant Check #8 in `scripts/check-invariants.mjs` rejecting `Command::new("kill" | "pkill" | "killall")` in non-test Rust code, added `--locked` to `npm run check`'s `cargo test`, and auto-configured `core.hooksPath .githooks` idempotently.
+
+### Fixed
+- **Stale Custom Shell Recovery**: `pty_spawn` now falls back cleanly to `default_shell()` if a saved custom shell path is uninstalled, and `TerminalPane` resets its spawn state and displays an inline error line if PTY creation fails.
+- **Overlay Toggle & `$HOME` Walk Caching**: Closing `Ctrl+R`, `Alt+Z`, `Alt+C`, or `Ctrl+T` overlays no longer fires redundant IPC fetches, and `Alt+C` / `Ctrl+T` reuse a `10s` TTL cache to avoid repeated `$HOME` walks.
+- **Truncated History Tail & AI Bar Race**: `read_tail_bytes` now discards partial leading lines when seeking past `2 MB` history files; `AiCommandBar` uses a monotonic request ID to ignore stale async responses and clears its copied-toast timer on unmount.
+- **Dropdown Scrolling, Clamping & Error Boundary Contrast**: `<Select>` now ignores scroll events inside its own scrollable menu (`max-height: 240px`), clamps menu `left` inside the viewport, and `.error-boundary-btn.is-primary` uses theme `--color-accent` / `--color-accent-contrast` tokens.
+- **Documentation Accuracy**: Updated the `README.md` architecture tree to match the actual `QuickOverlay.tsx`, `AiCommandBar.tsx`, and `TerminalContextMenu.tsx` components and added frontend pointers in `AGENTS.md`.
+
+### Security
+- **Cryptographic SHA-256 Verification for OCI & Tool Downloads**: Verified direct IPv4 Ollama OCI GGUF/template blobs with pure-Rust FIPS 180-4 SHA-256 (evicting corrupted cached blobs automatically) and enforced `https://github.com/` origin and optional SHA-256 digest checks on GitHub tool archives (`starship`, `zoxide`, `fzf`).
+- **Atomic `0o600` Config & Session Persistence**: Replaced in-place truncating writes with `create_new(true)` `0o600` temp-file + `sync_all()` + atomic `fs::rename` (with symlink rejection) and added allowlist validation for `surface_style`, `cursor_style`, `ai_backend`, and hex `accent_override`.
+- **Windows Process-Tree PID Guard**: Guarded Windows `taskkill.exe` against PID `<= 4` and self-PID before terminating child process trees.
+
 ## [0.3.6] - 2026-12-18
 
 ### Fixed
@@ -98,6 +116,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.7]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.3...v0.3.4

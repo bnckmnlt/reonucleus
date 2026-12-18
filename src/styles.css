@@ -2539,6 +2539,9 @@ label.setting-row-title {
   top: calc(100% + 5px);
   right: 0;
   min-width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -2546,7 +2549,7 @@ label.setting-row-title {
   border-radius: 10px;
   background-color: rgb(var(--rgb-bg-elevated, 28, 33, 44));
   border: 1px solid var(--color-border-glass, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  box-shadow: var(--shadow-float);
   animation: select-menu-in 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -3585,8 +3588,9 @@ label.setting-row-title {
 }
 
 .error-boundary-btn.is-primary {
-  border-color: var(--color-accent);
-  background-color: var(--color-accent-soft);
+  border-color: transparent;
+  background-color: var(--color-accent);
+  color: var(--color-accent-contrast);
 }
 
 .error-boundary-btn.is-danger {

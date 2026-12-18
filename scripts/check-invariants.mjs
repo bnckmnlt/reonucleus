@@ -167,6 +167,16 @@ for (const rel of repoFiles) {
   }
 }
 
+// 8. Ban external Unix kill/pkill/killall subprocesses (prevents procps-ng -1xxxxx -> -1 logout bug)
+const bannedKillRe = /\bCommand::new\(\s*"(?:\/usr\/bin\/|\/bin\/)?(?:kill|pkill|killall)"\s*\)/;
+for (const [file, nonTest] of nonTestSources.entries()) {
+  if (bannedKillRe.test(nonTest)) {
+    errors.push(
+      `src-tauri/src/${file} spawns external kill/pkill/killall (use guarded POSIX killpg instead)`
+    );
+  }
+}
+
 if (errors.length > 0) {
   for (const err of errors) {
     console.error(`Invariant violation: ${err}`);

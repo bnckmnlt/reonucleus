@@ -57,8 +57,10 @@ import {
   TerminalPane,
   clearTerminalSearch,
   clearTerminalViewport,
+  copyTerminalText,
   focusRegisteredTerminal,
   getTerminalSelection,
+  getTerminalSelectionForAi,
   getVisibleTerminalText,
   isTerminalBracketedPaste,
   isTerminalTui,
@@ -73,7 +75,6 @@ import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
   cancelToolInstall,
   checkAppUpdate,
-  copyTextToClipboard,
   forceQuitApp,
   getAppUpdateState,
   getHomeDir,
@@ -172,6 +173,14 @@ export const App: React.FC = () => {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cwdDirtyRef = useRef(true);
   const closingRef = useRef(false);
+  const activeModalRef = useRef<ActiveModal>("none");
+  activeModalRef.current = activeModal;
+  const overlayCacheRef = useRef({
+    dirsAt: 0,
+    dirsCount: 0,
+    filesAt: 0,
+    filesCount: 0,
+  });
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
@@ -1285,27 +1294,61 @@ export const App: React.FC = () => {
   ]);
 
   const handleOpenHistory = useCallback(() => {
-    void loadHistory().then((items) => setDiskHistory(items));
     setAiBarOpen(false);
-    setActiveModal((prev) => (prev === "history" ? "none" : "history"));
+    const opening = activeModalRef.current !== "history";
+    const next: ActiveModal = opening ? "history" : "none";
+    activeModalRef.current = next;
+    setActiveModal(next);
+    if (opening) {
+      void loadHistory().then((items) => setDiskHistory(items));
+    }
   }, []);
 
   const handleOpenZoxide = useCallback(() => {
-    void loadZoxideDirs().then((dirs) => setZoxideDirs(dirs));
     setAiBarOpen(false);
-    setActiveModal((prev) => (prev === "zoxide" ? "none" : "zoxide"));
+    const opening = activeModalRef.current !== "zoxide";
+    const next: ActiveModal = opening ? "zoxide" : "none";
+    activeModalRef.current = next;
+    setActiveModal(next);
+    if (opening) {
+      void loadZoxideDirs().then((dirs) => setZoxideDirs(dirs));
+    }
   }, []);
 
   const handleOpenDirs = useCallback(() => {
-    void listDirs().then((dirs) => setAllDirs(dirs));
     setAiBarOpen(false);
-    setActiveModal((prev) => (prev === "dirs" ? "none" : "dirs"));
+    const opening = activeModalRef.current !== "dirs";
+    const next: ActiveModal = opening ? "dirs" : "none";
+    activeModalRef.current = next;
+    setActiveModal(next);
+    if (opening) {
+      const cache = overlayCacheRef.current;
+      if (cache.dirsCount === 0 || Date.now() - cache.dirsAt > 10_000) {
+        void listDirs().then((dirs) => {
+          overlayCacheRef.current.dirsAt = Date.now();
+          overlayCacheRef.current.dirsCount = dirs.length;
+          setAllDirs(dirs);
+        });
+      }
+    }
   }, []);
 
   const handleOpenFiles = useCallback(() => {
-    void listFiles().then((files) => setFilesList(files));
     setAiBarOpen(false);
-    setActiveModal((prev) => (prev === "files" ? "none" : "files"));
+    const opening = activeModalRef.current !== "files";
+    const next: ActiveModal = opening ? "files" : "none";
+    activeModalRef.current = next;
+    setActiveModal(next);
+    if (opening) {
+      const cache = overlayCacheRef.current;
+      if (cache.filesCount === 0 || Date.now() - cache.filesAt > 10_000) {
+        void listFiles().then((files) => {
+          overlayCacheRef.current.filesAt = Date.now();
+          overlayCacheRef.current.filesCount = files.length;
+          setFilesList(files);
+        });
+      }
+    }
   }, []);
 
   const handleOpenContextMenu = useCallback(
@@ -1326,7 +1369,7 @@ export const App: React.FC = () => {
       focusActiveTerminal();
       return;
     }
-    const sel = getTerminalSelection(targetPaneId).trim();
+    const sel = getTerminalSelectionForAi(targetPaneId);
     if (sel) {
       setAiInitialPrompt(sel);
       setAiInitialMode("enhance");
@@ -2595,7 +2638,7 @@ export const App: React.FC = () => {
           onCopy={() => {
             const { selection, paneId } = contextMenu;
             setContextMenu(null);
-            void copyTextToClipboard(selection);
+            void copyTerminalText(paneId, selection);
             focusActiveTerminal(paneId);
           }}
           onPaste={() => {
@@ -2605,10 +2648,11 @@ export const App: React.FC = () => {
             focusActiveTerminal(paneId);
           }}
           onEnhanceInAi={() => {
-            const { selection } = contextMenu;
+            const { paneId } = contextMenu;
+            const formatted = getTerminalSelectionForAi(paneId) || contextMenu.selection;
             setContextMenu(null);
             setActiveModal("none");
-            setAiInitialPrompt(selection);
+            setAiInitialPrompt(formatted);
             setAiInitialMode("enhance");
             setAiBarOpen(true);
           }}
@@ -2616,7 +2660,7 @@ export const App: React.FC = () => {
             const { paneId } = contextMenu;
             setContextMenu(null);
             const visible = getVisibleTerminalText(paneId);
-            void copyTextToClipboard(visible);
+            void copyTerminalText(paneId, visible);
             focusActiveTerminal(paneId);
           }}
           onSelectAll={() => {

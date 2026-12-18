@@ -70,7 +70,7 @@ Reonucleus supports both zero-subscription local inference and existing develope
 React 18 + TypeScript Desktop UI (Vite 6 + @xterm/xterm 5.5 + FitAddon + SearchAddon)
   ├── Frameless Shell & Split Layout     (src/App.tsx, src/treeUtils.ts — binary split tree & WCAG contrast)
   ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx — on-demand drag-scroll & TUI selection)
-  ├── Floating Navigation & AI Overlays  (src/components/OverlayPanel.tsx — Ctrl+Shift+F, Ctrl+R, Alt+Z/C, Alt+A)
+  ├── Floating Navigation & AI Overlays  (QuickOverlay.tsx, AiCommandBar.tsx, TerminalContextMenu.tsx)
   ├── Lazy-Loaded Desktop Modals         (SettingsModal.tsx & OnboardingModal.tsx — code-split on demand)
   └── Typed Dual-Runtime IPC Bridge      (src/tauriBridge.ts — Tauri v2 invoke/listen + browser preview fallback)
         │
@@ -175,5 +175,5 @@ npm run install:local
 - **[Brand &amp; Design System Guidelines](./docs/BRAND_GUIDELINES.md)** — Split Nucleus vector lockups (`.design/logo/`), `ui-sdk.dev × Warp` semantic color tokens, 8 WCAG AA themes, and typography scale.
 - **[Security Policy](./SECURITY.md)** — Tauri CSP, bracketed-paste sanitization, owner-only file &amp; cache isolation, SHA-256 self-update verification, and vulnerability reporting.
 - **[Contributing Guide](./CONTRIBUTING.md)** — Linux &amp; Windows setup, cross-platform `#[cfg]` and UI performance rules, and pre-PR checks (`npm run check`).
-- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.6`).
+- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.7`).
 - **[License](./LICENSE)** — Released under the MIT License.

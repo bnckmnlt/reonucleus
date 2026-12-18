@@ -307,3 +307,102 @@ export function createSession(name: string): TerminalSession {
     createdAt: Date.now(),
   };
 }
+
+const AI_CLI_LAUNCH_RE =
+  /(?:^|[\s/\\])(?:agy|antigravity|antigravity-cli|claude|claude-code|codex|gemini|gemini-cli|opencode|aider|goose|amp|crush|cline|qwen-code|gh-copilot)(?:\.(?:exe|cmd|bat|ps1))?(?=\s|$)|(?:^|\s)ollama(?:\.exe)?\s+run(?:\s|$)/i;
+
+const AI_CLI_TITLE_RE =
+  /\b(?:claude(?:\s+code)?|antigravity|agy|codex|gemini(?:\s+cli)?|opencode|aider|goose)\b|^\s*[✳✦]\s/i;
+
+const CLI_PAREN_HINT_RE =
+  /\s*\(\s*(?:press\s+)?(?:ctrl|cmd|alt)\s*\+\s*(?:[a-z0-9]{1,2}|enter|tab|space)\s+to\s+(?:expand|collapse|toggle|view|show|hide|inspect|open|run in background|background)[^()]*\)/gi;
+
+const CLI_BARE_HINT_RE =
+  /(?:^|[\s·•—–-])(?:press\s+)?(?:ctrl|cmd)\s*\+\s*[ore]\s+to\s+(?:expand|collapse|toggle|view|show|hide)\b/gi;
+
+export function isAiCliLaunchCommand(submitted: string): boolean {
+  const trimmed = submitted.trim();
+  if (!trimmed) return false;
+  return AI_CLI_LAUNCH_RE.test(trimmed);
+}
+
+export function isAiCliTitle(title: string): boolean {
+  const trimmed = title.trim();
+  if (!trimmed) return false;
+  return AI_CLI_TITLE_RE.test(trimmed);
+}
+
+export function selectionHasAiCliMarkersJs(text: string): boolean {
+  CLI_PAREN_HINT_RE.lastIndex = 0;
+  CLI_BARE_HINT_RE.lastIndex = 0;
+  if (CLI_PAREN_HINT_RE.test(text) || CLI_BARE_HINT_RE.test(text)) {
+    return true;
+  }
+  return /^\s*(?:○ Thought for |● (?:Ran|Edited|Read|Wrote|Used) |⏺ |⎿ )/m.test(
+    text
+  );
+}
+
+function unwrapTuiBoxBordersJs(lines: string[]): string[] {
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  if (nonEmpty.length < 2) return lines;
+  const allLeft = nonEmpty.every((l) => /^[│┃]/.test(l.trimStart()));
+  const allRight = nonEmpty.every((l) => /[│┃]$/.test(l.trimEnd()));
+  if (!allLeft && !allRight) return lines;
+  return lines.map((l) => {
+    let s = l;
+    if (allLeft) s = s.trimStart().replace(/^[│┃]/, "");
+    if (allRight) s = s.trimEnd().replace(/[│┃]$/, "");
+    return s;
+  });
+}
+
+export function sanitizeCliCopyTextJs(raw: string): string {
+  const normalized = raw
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .replace(/\u00a0/g, " ")
+    .replace(/\0/g, "");
+  const lines = unwrapTuiBoxBordersJs(normalized.split("\n"));
+  const out: string[] = [];
+  let fenceIndent: number | null = null;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (fenceIndent !== null) {
+      if (trimmed.startsWith("```")) {
+        fenceIndent = null;
+        out.push(trimmed);
+        continue;
+      }
+      const lead = line.length - line.trimStart().length;
+      out.push(line.slice(Math.min(lead, fenceIndent)).trimEnd());
+      continue;
+    }
+    if (trimmed.startsWith("```")) {
+      fenceIndent = line.length - line.trimStart().length;
+      out.push(trimmed);
+      continue;
+    }
+    if (/^[─━═]{16,}$/.test(trimmed)) continue;
+
+    CLI_PAREN_HINT_RE.lastIndex = 0;
+    CLI_BARE_HINT_RE.lastIndex = 0;
+    const withoutHints = line
+      .replace(CLI_PAREN_HINT_RE, "")
+      .replace(CLI_BARE_HINT_RE, "");
+    const hadHint = withoutHints !== line;
+    const cleaned = withoutHints.trim().replace(/[·•]+$/, "").trim();
+    if (hadHint && !cleaned) continue;
+
+    if (!cleaned) {
+      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+    } else {
+      out.push(cleaned);
+    }
+  }
+
+  while (out.length > 0 && out[0] === "") out.shift();
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  return out.join("\n").trim();
+}

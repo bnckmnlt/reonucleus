@@ -500,6 +500,381 @@ pub fn sanitize_paste_text(text: &str) -> String {
         .to_string()
 }
 
+pub fn is_ai_cli_cmdline(raw: &str) -> bool {
+    const AI_CLI_TOKENS: &[&str] = &[
+        "agy",
+        "antigravity",
+        "antigravity-cli",
+        "claude",
+        "claude-code",
+        "codex",
+        "gemini",
+        "gemini-cli",
+        "opencode",
+        "opencode-ai",
+        "aider",
+        "goose",
+        "amp",
+        "crush",
+        "cline",
+        "qwen",
+        "qwen-code",
+        "gh-copilot",
+    ];
+
+    let mut saw_ollama = false;
+    let mut saw_run = false;
+
+    for raw_arg in raw.split(|c: char| c == '\0' || c.is_whitespace()) {
+        let arg = raw_arg.trim_matches(|c| c == '"' || c == '\'');
+        if arg.is_empty() {
+            continue;
+        }
+        if arg.eq_ignore_ascii_case("run") {
+            saw_run = true;
+        }
+        for segment in arg.split(['/', '\\']) {
+            let lower = segment.to_ascii_lowercase();
+            let stem = lower
+                .strip_suffix(".exe")
+                .or_else(|| lower.strip_suffix(".cmd"))
+                .or_else(|| lower.strip_suffix(".bat"))
+                .or_else(|| lower.strip_suffix(".ps1"))
+                .or_else(|| lower.strip_suffix(".mjs"))
+                .or_else(|| lower.strip_suffix(".cjs"))
+                .or_else(|| lower.strip_suffix(".js"))
+                .unwrap_or(&lower);
+            if stem == "ollama" {
+                saw_ollama = true;
+            }
+            if AI_CLI_TOKENS.contains(&stem) {
+                return true;
+            }
+        }
+    }
+
+    saw_ollama && saw_run
+}
+
+fn is_cli_shortcut_hint_phrase(raw: &str) -> bool {
+    let normalized = raw
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let rest = normalized.strip_prefix("press ").unwrap_or(&normalized);
+
+    let after_mod = if let Some(r) = rest.strip_prefix("ctrl") {
+        r
+    } else if let Some(r) = rest.strip_prefix("cmd") {
+        r
+    } else if let Some(r) = rest.strip_prefix("alt") {
+        r
+    } else {
+        return false;
+    };
+
+    let after_plus = match after_mod.trim_start().strip_prefix('+') {
+        Some(r) => r.trim_start(),
+        None => return false,
+    };
+
+    let Some((key, after_key)) = after_plus.split_once(' ') else {
+        return false;
+    };
+    let valid_key = (!key.is_empty()
+        && key.len() <= 2
+        && key.bytes().all(|b| b.is_ascii_alphanumeric()))
+        || matches!(key, "enter" | "tab" | "space");
+    if !valid_key {
+        return false;
+    }
+
+    let Some(action) = after_key.trim_start().strip_prefix("to ") else {
+        return false;
+    };
+    const HINT_VERBS: &[&str] = &[
+        "expand",
+        "collapse",
+        "toggle",
+        "view",
+        "show",
+        "hide",
+        "inspect",
+        "open",
+        "run in background",
+        "background",
+    ];
+    HINT_VERBS.iter().any(|verb| {
+        action == *verb
+            || action
+                .strip_prefix(verb)
+                .is_some_and(|tail| tail.starts_with(' ') || tail.starts_with('(') || tail.starts_with('.'))
+    })
+}
+
+fn strip_unparenthesized_cli_hints(input: &str) -> (String, bool) {
+    const PREFIXES: &[&str] = &[
+        "press ctrl+o to ",
+        "press ctrl+r to ",
+        "press ctrl+e to ",
+        "press cmd+o to ",
+        "press cmd+r to ",
+        "ctrl+o to ",
+        "ctrl+r to ",
+        "ctrl+e to ",
+        "ctrl + o to ",
+        "ctrl + r to ",
+        "ctrl + e to ",
+        "cmd+o to ",
+        "cmd+r to ",
+    ];
+    const VERBS: &[&str] = &["expand", "collapse", "toggle", "view", "show", "hide"];
+
+    let mut out = input.to_string();
+    let mut removed = false;
+
+    loop {
+        let lower = out.to_ascii_lowercase();
+        let mut found: Option<(usize, usize)> = None;
+
+        'search: for prefix in PREFIXES {
+            let mut search_from = 0;
+            while let Some(rel) = lower[search_from..].find(prefix) {
+                let idx = search_from + rel;
+                let prev_char = out[..idx].chars().next_back();
+                let boundary_ok = match prev_char {
+                    None => true,
+                    Some('`') => false,
+                    Some(c) => c.is_whitespace() || matches!(c, '·' | '•' | '—' | '–' | '-' | '('),
+                };
+                if boundary_ok {
+                    let after_prefix = &lower[idx + prefix.len()..];
+                    for verb in VERBS {
+                        if let Some(tail) = after_prefix.strip_prefix(verb) {
+                            let end_ok = tail.is_empty()
+                                || tail.starts_with(|c: char| {
+                                    c.is_whitespace() || matches!(c, '.' | ',' | ')' | '·' | '•')
+                                });
+                            if end_ok {
+                                let mut start = idx;
+                                // Also swallow an immediately preceding separator like " · " or " — "
+                                let before = out[..start].trim_end();
+                                if let Some(sep) = before.chars().next_back() {
+                                    if matches!(sep, '·' | '•' | '—' | '–') {
+                                        start = before.len() - sep.len_utf8();
+                                    }
+                                }
+                                let end = idx + prefix.len() + verb.len();
+                                found = Some((start, end));
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+                search_from = idx + prefix.len();
+            }
+        }
+
+        let Some((start, end)) = found else {
+            break;
+        };
+        let left = out[..start].trim_end();
+        let right = out[end..].trim_start();
+        out = if left.is_empty() {
+            right.to_string()
+        } else if right.is_empty() {
+            left.to_string()
+        } else {
+            format!("{left} {right}")
+        };
+        removed = true;
+    }
+
+    (out, removed)
+}
+
+fn strip_cli_shortcut_hints(line: &str) -> (String, bool) {
+    let mut out = String::with_capacity(line.len());
+    let mut removed = false;
+    let mut i = 0;
+    let bytes = line.as_bytes();
+
+    while i < bytes.len() {
+        if bytes[i] == b'(' {
+            if let Some(rel_close) = line[i + 1..].find(')') {
+                let close_idx = i + 1 + rel_close;
+                let inner = &line[i + 1..close_idx];
+                if !inner.contains('(') && is_cli_shortcut_hint_phrase(inner.trim()) {
+                    removed = true;
+                    // Avoid leaving double space around the removed parenthesized hint
+                    if out.ends_with(' ') && line[close_idx + 1..].starts_with(' ') {
+                        out.pop();
+                    }
+                    i = close_idx + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+
+    let (final_str, removed_bare) = strip_unparenthesized_cli_hints(&out);
+    (final_str, removed || removed_bare)
+}
+
+pub fn selection_has_ai_cli_markers(text: &str) -> bool {
+    let mut has_divider = false;
+    let mut has_cli_status = false;
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (_, removed_hint) = strip_cli_shortcut_hints(trimmed);
+        if removed_hint {
+            return true;
+        }
+        if trimmed.starts_with("○ Thought for ")
+            || trimmed.starts_with("● Ran ")
+            || trimmed.starts_with("● Edited ")
+            || trimmed.starts_with("● Read ")
+            || trimmed.starts_with("● Wrote ")
+            || trimmed.starts_with("● Used ")
+            || trimmed.starts_with("⏺ ")
+            || trimmed.starts_with("⎿ ")
+        {
+            return true;
+        }
+        if trimmed.chars().count() >= 20
+            && trimmed.chars().all(|c| matches!(c, '─' | '━' | '═'))
+        {
+            has_divider = true;
+        }
+        if trimmed.contains("| ctx ")
+            || trimmed.contains("? for shortcuts")
+            || trimmed.contains("Antigravity CLI")
+            || trimmed.contains("Claude Code")
+            || trimmed.contains("Orchestrator (")
+        {
+            has_cli_status = true;
+        }
+    }
+
+    has_divider && has_cli_status
+}
+
+fn unwrap_tui_box_borders(lines: Vec<String>) -> Vec<String> {
+    let non_empty: Vec<&String> = lines.iter().filter(|l| !l.trim().is_empty()).collect();
+    if non_empty.len() < 2 {
+        return lines;
+    }
+    let all_left = non_empty
+        .iter()
+        .all(|l| l.trim_start().starts_with(['│', '┃']));
+    let all_right = non_empty
+        .iter()
+        .all(|l| l.trim_end().ends_with(['│', '┃']));
+    if !all_left && !all_right {
+        return lines;
+    }
+
+    lines
+        .into_iter()
+        .map(|l| {
+            let mut s = l.as_str();
+            if all_left {
+                let ts = s.trim_start();
+                if let Some(rest) = ts.strip_prefix('│').or_else(|| ts.strip_prefix('┃')) {
+                    s = rest;
+                }
+            }
+            if all_right {
+                let te = s.trim_end();
+                if let Some(rest) = te.strip_suffix('│').or_else(|| te.strip_suffix('┃')) {
+                    s = rest;
+                }
+            }
+            s.to_string()
+        })
+        .collect()
+}
+
+pub fn sanitize_cli_copy_text(raw: &str) -> String {
+    let normalized = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{00a0}', " ")
+        .replace('\0', "");
+
+    let raw_lines: Vec<String> = normalized.split('\n').map(str::to_string).collect();
+    let lines = unwrap_tui_box_borders(raw_lines);
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut in_code_fence: Option<usize> = None;
+
+    for line in lines {
+        let trimmed = line.trim();
+
+        if let Some(fence_indent) = in_code_fence {
+            if trimmed.starts_with("```") {
+                in_code_fence = None;
+                out.push(trimmed.to_string());
+                continue;
+            }
+            let lead_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            let strip = lead_spaces.min(fence_indent);
+            out.push(line[strip..].trim_end().to_string());
+            continue;
+        }
+
+        if trimmed.starts_with("```") {
+            let lead_spaces = line.bytes().take_while(|&b| b == b' ').count();
+            in_code_fence = Some(lead_spaces);
+            out.push(trimmed.to_string());
+            continue;
+        }
+
+        // Skip full-width TUI composer divider rules (16+ box-drawing horizontal dashes).
+        if trimmed.chars().count() >= 16
+            && trimmed.chars().all(|c| matches!(c, '─' | '━' | '═'))
+        {
+            continue;
+        }
+
+        let (without_hints, had_hint) = strip_cli_shortcut_hints(&line);
+        let cleaned = without_hints
+            .trim()
+            .trim_end_matches(['·', '•'])
+            .trim();
+
+        // If a line consisted solely of a stripped shortcut hint, omit it cleanly.
+        if had_hint && cleaned.is_empty() {
+            continue;
+        }
+
+        if cleaned.is_empty() {
+            if !out.is_empty() && !out.last().is_some_and(String::is_empty) {
+                out.push(String::new());
+            }
+        } else {
+            out.push(cleaned.to_string());
+        }
+    }
+
+    while out.first().is_some_and(String::is_empty) {
+        out.remove(0);
+    }
+    while out.last().is_some_and(String::is_empty) {
+        out.pop();
+    }
+
+    out.join("\n").trim().to_string()
+}
+
 pub fn cleanup_stale_clipboard_images() {
     let Ok(entries) = std::fs::read_dir(env::temp_dir()) else {
         return;
@@ -1106,5 +1481,61 @@ mod tests {
             sanitize_paste_text("echo hi\r\n\x1b[201~\u{009b}201~\n\r"),
             "echo hi"
         );
+    }
+
+    #[test]
+    fn sanitizes_cli_conversation_copy_trimming_spaces_and_ctrl_o_hints() {
+        let raw = "\n\n  ● Ran 2 commands (cd /home/user/r... ×2) (ctrl+o to expand)        \r\n\
+                   Built dist/ (0 errors), passed all tests — finishing     \n\
+                     your local ~/.local/bin/reonucleus release build now.   \n\
+                     (press ctrl+r to expand)   \n\
+                   ────────────────────────────────────────\n\
+                   \n\
+                   \n\
+                     Next step · ctrl+o to expand   \n\n";
+        assert_eq!(
+            sanitize_cli_copy_text(raw),
+            "● Ran 2 commands (cd /home/user/r... ×2)\n\
+             Built dist/ (0 errors), passed all tests — finishing\n\
+             your local ~/.local/bin/reonucleus release build now.\n\n\
+             Next step"
+        );
+    }
+
+    #[test]
+    fn preserves_code_fence_indentation_inside_cli_copy() {
+        let raw = "  Here is the snippet:   \n\
+                   \x20\x20```rust   \n\
+                   \x20\x20fn main() {   \n\
+                   \x20\x20    println!(\"ok\");   \n\
+                   \x20\x20}   \n\
+                   \x20\x20```   \n";
+        assert_eq!(
+            sanitize_cli_copy_text(raw),
+            "Here is the snippet:\n```rust\nfn main() {\n    println!(\"ok\");\n}\n```"
+        );
+    }
+
+    #[test]
+    fn detects_ai_cli_cmdlines_and_ignores_plain_shells_and_editors() {
+        assert!(is_ai_cli_cmdline("/usr/local/bin/agy\0--model\0pro"));
+        assert!(is_ai_cli_cmdline("node\0/home/user/.npm/lib/node_modules/@anthropic-ai/claude-code/cli.js"));
+        assert!(is_ai_cli_cmdline("C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.cmd"));
+        assert!(is_ai_cli_cmdline("ollama\0run\0qwen3:1.7b"));
+
+        assert!(!is_ai_cli_cmdline("/bin/bash\0-i"));
+        assert!(!is_ai_cli_cmdline("pwsh.exe"));
+        assert!(!is_ai_cli_cmdline("vim\0src/main.rs"));
+        assert!(!is_ai_cli_cmdline("nano\0config.json"));
+        assert!(!is_ai_cli_cmdline("node\0server.js"));
+        assert!(!is_ai_cli_cmdline("ollama\0list"));
+    }
+
+    #[test]
+    fn detects_ai_cli_markers_in_scrollback_selections() {
+        assert!(selection_has_ai_cli_markers("● Ran 2 commands (ctrl+o to expand)"));
+        assert!(selection_has_ai_cli_markers("  ○ Thought for 12.4s"));
+        assert!(selection_has_ai_cli_markers("  ⏺ Read(src/App.tsx)\n  ⎿  20 lines"));
+        assert!(!selection_has_ai_cli_markers("  echo first\n    echo second  \n  git status"));
     }
 }

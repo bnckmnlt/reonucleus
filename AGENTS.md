@@ -18,3 +18,4 @@
 - Headless CLI installer & IPv4 OCI downloader: [src-tauri/src/installer.rs](src-tauri/src/installer.rs)
 - SHA-256 self-updater (GitHub Releases): [src-tauri/src/updater.rs](src-tauri/src/updater.rs)
 - Pure split-tree, session parsing, contrast & TUI formatters: [src/treeUtils.ts](src/treeUtils.ts)
+- Frontend terminal, quick overlays, and AI command bar: [src/components/TerminalPane.tsx](src/components/TerminalPane.tsx), [src/components/QuickOverlay.tsx](src/components/QuickOverlay.tsx), [src/components/AiCommandBar.tsx](src/components/AiCommandBar.tsx)

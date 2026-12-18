@@ -593,19 +593,51 @@ fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
     fetch_json_with_cancel(url, Some(&is_cancelled))
 }
 
-fn find_github_asset_url(release: &serde_json::Value, suffix: &str) -> Result<String, String> {
+fn find_github_asset(
+    release: &serde_json::Value,
+    suffix: &str,
+) -> Result<(String, Option<String>), String> {
     let assets = release
         .get("assets")
         .and_then(|v| v.as_array())
         .ok_or_else(|| "Release metadata missing assets".to_string())?;
     for asset in assets {
         if let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) {
-            if url.ends_with(suffix) {
-                return Ok(url.to_string());
+            if url.starts_with("https://github.com/") && url.ends_with(suffix) {
+                let sha256 = asset
+                    .get("digest")
+                    .and_then(|v| v.as_str())
+                    .filter(|d| is_valid_sha256_digest(d))
+                    .map(str::to_string);
+                return Ok((url.to_string(), sha256));
             }
         }
     }
-    Err(format!("No release asset matching '{suffix}'"))
+    Err(format!("No verified GitHub release asset matching '{suffix}'"))
+}
+
+fn verify_file_sha256_digest(
+    path: &Path,
+    expected_digest: &str,
+    remove_on_mismatch: bool,
+) -> Result<(), String> {
+    let expected_hex = expected_digest
+        .trim()
+        .strip_prefix("sha256:")
+        .unwrap_or(expected_digest.trim());
+    if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("Invalid expected SHA-256 digest: '{expected_digest}'"));
+    }
+    let computed = crate::updater::sha256_file(path)?;
+    if !computed.eq_ignore_ascii_case(expected_hex) {
+        if remove_on_mismatch {
+            let _ = fs::remove_file(path);
+        }
+        return Err(format!(
+            "SHA-256 verification failed (expected {expected_hex}, got {computed}); cached file removed, retry to re-download"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -689,6 +721,7 @@ fn find_file_named(dir: &Path, filename: &str) -> Option<PathBuf> {
 fn install_binary_from_archive(
     ctx: &RunContext,
     url: &str,
+    expected_sha256: Option<&str>,
     bin_name: &str,
     display_name: &str,
 ) -> Result<PathBuf, String> {
@@ -708,6 +741,14 @@ fn install_binary_from_archive(
         Some(&format!("▸ downloading {bin_name} archive")),
     );
     download_file(url, &archive_path, Duration::from_secs(180), Some(ctx))?;
+
+    if let Some(digest) = expected_sha256 {
+        ctx.emit_step(
+            format!("Verifying {display_name} SHA-256…"),
+            Some(&format!("▸ verifying {bin_name} archive sha256")),
+        );
+        verify_file_sha256_digest(&archive_path, digest, true)?;
+    }
 
     ctx.emit_step(
         format!("Extracting {display_name}…"),
@@ -749,7 +790,7 @@ fn install_starship(ctx: &RunContext) -> Result<String, String> {
         "https://github.com/starship/starship/releases/latest/download/starship-{arch}-pc-windows-msvc.zip"
     );
 
-    let dest = install_binary_from_archive(ctx, &url, "starship", "Starship Prompt")?;
+    let dest = install_binary_from_archive(ctx, &url, None, "starship", "Starship Prompt")?;
     Ok(format!("Installed to {}", dest.display()))
 }
 
@@ -769,8 +810,9 @@ fn install_zoxide(ctx: &RunContext) -> Result<String, String> {
     #[cfg(windows)]
     let suffix = format!("-{arch}-pc-windows-msvc.zip");
 
-    let url = find_github_asset_url(&release, &suffix)?;
-    let dest = install_binary_from_archive(ctx, &url, "zoxide", "Zoxide (zi)")?;
+    let (url, sha256) = find_github_asset(&release, &suffix)?;
+    let dest =
+        install_binary_from_archive(ctx, &url, sha256.as_deref(), "zoxide", "Zoxide (zi)")?;
     Ok(format!("Installed to {}", dest.display()))
 }
 
@@ -790,8 +832,8 @@ fn install_fzf(ctx: &RunContext) -> Result<String, String> {
     #[cfg(windows)]
     let suffix = format!("-windows_{arch}.zip");
 
-    let url = find_github_asset_url(&release, &suffix)?;
-    let dest = install_binary_from_archive(ctx, &url, "fzf", "fzf")?;
+    let (url, sha256) = find_github_asset(&release, &suffix)?;
+    let dest = install_binary_from_archive(ctx, &url, sha256.as_deref(), "fzf", "fzf")?;
     Ok(format!("Installed to {}", dest.display()))
 }
 
@@ -1073,7 +1115,7 @@ fn is_valid_sha256_digest(digest: &str) -> bool {
     let Some(hex) = digest.strip_prefix("sha256:") else {
         return false;
     };
-    hex.len() >= 12 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn parse_ollama_model_ref(model: &str) -> Result<(String, String, String), String> {
@@ -1236,6 +1278,7 @@ fn fetch_small_oci_blob_text(
 ) -> Result<String, String> {
     let url = format!("https://registry.ollama.ai/v2/{ns}/{name}/blobs/{digest}");
     download_file_resumable(&url, temp_path, 0, false, Duration::from_secs(30), None)?;
+    verify_file_sha256_digest(temp_path, digest, true)?;
     fs::read_to_string(temp_path)
         .map_err(|e| format!("Failed reading OCI blob {digest}: {e}"))
 }
@@ -1306,6 +1349,12 @@ fn pull_ollama_model_direct_oci(
             manifest.model_size
         ));
     }
+
+    ctx.emit_step(
+        format!("Verifying {model} SHA-256 digest…"),
+        Some(&format!("▸ verifying {model} sha256 digest")),
+    );
+    verify_file_sha256_digest(&gguf_path, &manifest.model_digest, true)?;
 
     let meta_temp = TempDirGuard::create()?;
     let template = match manifest.template_digest.as_deref() {
@@ -1908,5 +1957,41 @@ mod tests {
 
         assert!(build_oci_modelfile("../escape.gguf", None, None, None).is_err());
         assert!(build_oci_modelfile("blob.gguf", Some("bad \"\"\" tpl"), None, None).is_err());
+    }
+
+    #[test]
+    fn verifies_and_evicts_corrupted_oci_blob_on_sha256_mismatch() {
+        let temp = TempDirGuard::create().unwrap();
+        let blob = temp.path().join("blob.gguf");
+        fs::write(&blob, b"abc").unwrap();
+
+        let valid_abc = "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(verify_file_sha256_digest(&blob, valid_abc, true).is_ok());
+        assert!(blob.exists());
+
+        let wrong_digest =
+            "sha256:0000000000000000000000000000000000000000000000000000000000000000";
+        assert!(verify_file_sha256_digest(&blob, wrong_digest, true).is_err());
+        assert!(!blob.exists(), "corrupted cached blob must be evicted");
+    }
+
+    #[test]
+    fn find_github_asset_enforces_github_origin_and_extracts_digest() {
+        let good = serde_json::json!({
+            "assets": [{
+                "browser_download_url": "https://github.com/junegunn/fzf/releases/download/v1/fzf-linux_amd64.tar.gz",
+                "digest": "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            }]
+        });
+        let (url, sha) = find_github_asset(&good, "-linux_amd64.tar.gz").unwrap();
+        assert!(url.starts_with("https://github.com/"));
+        assert!(sha.is_some());
+
+        let evil = serde_json::json!({
+            "assets": [{
+                "browser_download_url": "https://evil.example/fzf-linux_amd64.tar.gz"
+            }]
+        });
+        assert!(find_github_asset(&evil, "-linux_amd64.tar.gz").is_err());
     }
 }

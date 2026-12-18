@@ -160,6 +160,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
+            pty::pty_copy_text,
             pty::pty_paste,
             pty::pty_jump_dir,
             pty::pty_restart,

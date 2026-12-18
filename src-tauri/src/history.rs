@@ -97,11 +97,19 @@ fn history_paths() -> Vec<PathBuf> {
 fn read_tail_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     let mut file = fs::File::open(path)?;
     let len = file.metadata()?.len();
-    if len > max_bytes {
+    let truncated = len > max_bytes;
+    if truncated {
         file.seek(SeekFrom::End(-(max_bytes as i64)))?;
     }
     let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
     file.read_to_end(&mut buf)?;
+    if truncated {
+        if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            buf.drain(..=nl);
+        } else {
+            buf.clear();
+        }
+    }
     Ok(buf)
 }
 
@@ -259,5 +267,16 @@ mod tests {
         assert!(dirs.iter().any(|p| p.ends_with("src")));
         assert!(!dirs.iter().any(|p| p.contains("node_modules")));
         assert!(!dirs.iter().any(|p| p.contains(".venv")));
+    }
+
+    #[test]
+    fn read_tail_bytes_discards_truncated_leading_line() {
+        let temp = crate::installer::TempDirGuard::create().unwrap();
+        let hist = temp.path().join("hist.txt");
+        fs::write(&hist, b"echo never run rm -rf /important\ngit status\ncargo test\n").unwrap();
+
+        let tail = read_tail_bytes(&hist, 32).unwrap();
+        let text = String::from_utf8_lossy(&tail);
+        assert_eq!(text, "git status\ncargo test\n");
     }
 }
