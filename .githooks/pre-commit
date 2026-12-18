@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+export PATH="$HOME/.cargo/bin:$PATH"
+npm run check

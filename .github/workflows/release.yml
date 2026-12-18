@@ -12,29 +12,20 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
   verify-versions:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify package.json, Cargo.toml, tauri.conf.json, and git tag versions match
-        run: |
-          python3 - <<'PY'
-          import json, os, re, sys
-          pkg = json.load(open("package.json"))["version"]
-          tauri = json.load(open("src-tauri/tauri.conf.json"))["version"]
-          cargo_raw = open("src-tauri/Cargo.toml").read()
-          m = re.search(r'^version\s*=\s*"([^"]+)"', cargo_raw, re.M)
-          cargo = m.group(1) if m else ""
-          if not (pkg == tauri == cargo):
-              sys.exit(f"Version mismatch: package.json={pkg}, tauri.conf.json={tauri}, Cargo.toml={cargo}")
-          ref = os.environ.get("GITHUB_REF", "")
-          if ref.startswith("refs/tags/v"):
-              tag_ver = ref[len("refs/tags/v"):]
-              if tag_ver != pkg:
-                  sys.exit(f"Tag {ref} does not match manifest version {pkg}")
-          print(f"Verified version {pkg}")
-          PY
+      - name: Verify manifests, tag parity, and repo invariants
+        run: node scripts/check-invariants.mjs
 
   build-windows:
     needs: [verify-versions]

@@ -15,10 +15,10 @@ import type { AiBackendId, AiMode, AiResponse } from "../types";
 import { Select } from "./Select";
 
 const AI_BACKEND_OPTIONS = [
-  { value: "auto", label: "auto" },
-  { value: "claude", label: "claude" },
   { value: "ollama", label: "ollama" },
+  { value: "auto", label: "auto" },
   { value: "agy", label: "agy" },
+  { value: "claude", label: "claude" },
 ];
 
 interface AiCommandBarProps {

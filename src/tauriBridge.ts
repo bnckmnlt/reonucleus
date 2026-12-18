@@ -8,6 +8,7 @@ import type {
   PtyExitPayload,
   PtyOutputPayload,
   ShellOption,
+  ToolInstallProgressPayload,
   ToolStatus,
 } from "./types";
 
@@ -62,11 +63,12 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
       ? base.cursor_style
       : "bar";
   const ai_backend =
-    base.ai_backend === "claude" ||
+    base.ai_backend === "auto" ||
     base.ai_backend === "ollama" ||
+    base.ai_backend === "claude" ||
     base.ai_backend === "agy"
       ? base.ai_backend
-      : "auto";
+      : DEFAULT_CONFIG.ai_backend;
   const ambient_gradient =
     typeof base.ambient_gradient === "boolean"
       ? base.ambient_gradient
@@ -178,12 +180,22 @@ export async function checkTools(): Promise<ToolStatus[]> {
   }
   return [
     {
+      id: "ollama",
+      name: "Ollama + Qwen3 1.7B",
+      description: "Headless local AI engine & lightweight reasoning model for Alt+A",
+      category: "Recommended",
+      installed: false,
+      install_cmd: "",
+      default_selected: true,
+    },
+    {
       id: "starship",
       name: "Starship Prompt",
       description: "Fast, customizable Rust shell prompt",
       category: "Recommended",
       installed: true,
-      install_cmd: "curl -sS https://starship.rs/install.sh | sh -s -- -y",
+      install_cmd: "",
+      default_selected: true,
     },
     {
       id: "zoxide",
@@ -191,7 +203,8 @@ export async function checkTools(): Promise<ToolStatus[]> {
       description: "Smarter cd command with Alt+Z interactive jump",
       category: "Recommended",
       installed: false,
-      install_cmd: "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh",
+      install_cmd: "",
+      default_selected: true,
     },
     {
       id: "fzf",
@@ -199,25 +212,143 @@ export async function checkTools(): Promise<ToolStatus[]> {
       description: "General-purpose command-line fuzzy finder",
       category: "Recommended",
       installed: false,
-      install_cmd: "git clone --depth 1 https://github.com/junegunn/fzf.git ~/.fzf && ~/.fzf/install --all",
-    },
-    {
-      id: "ollama",
-      name: "Ollama",
-      description: "Run local LLMs for offline Alt+A AI commands",
-      category: "AI Backends",
-      installed: false,
-      install_cmd: "curl -fsSL https://ollama.com/install.sh | sh",
+      install_cmd: "",
+      default_selected: true,
     },
     {
       id: "claude",
       name: "Claude Code CLI",
-      description: "Anthropic Claude CLI for Alt+A AI commands",
-      category: "AI Backends",
+      description: "Optional Anthropic subscription CLI for Alt+A AI commands",
+      category: "Optional Cloud CLI",
       installed: false,
-      install_cmd: "npm install -g @anthropic-ai/claude-code",
+      install_cmd: "",
+      default_selected: false,
     },
   ];
+}
+
+const EMPTY_TOOL_INSTALL_STATE: ToolInstallProgressPayload = {
+  active: false,
+  current_id: null,
+  current_name: null,
+  step: "",
+  completed: 0,
+  total: 0,
+  queue: [],
+  percent: null,
+  bytes_done: 0,
+  bytes_total: 0,
+  speed_bps: 0,
+  elapsed_ms: 0,
+  logs: [],
+  results: [],
+};
+
+const previewInstallListeners = new Set<
+  (payload: ToolInstallProgressPayload) => void
+>();
+
+function emitPreviewInstallProgress(payload: ToolInstallProgressPayload): void {
+  for (const fn of previewInstallListeners) {
+    fn(payload);
+  }
+}
+
+export async function installTools(
+  toolIds: string[]
+): Promise<ToolInstallProgressPayload> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInstallProgressPayload>("install_tools", { toolIds });
+  }
+  const tools = await checkTools();
+  const targets = tools.filter((t) => toolIds.includes(t.id));
+  const queue = targets.map((t) => t.id);
+  const logs: string[] = [
+    `00:00.0  ▸ queued ${targets.length} package${targets.length === 1 ? "" : "s"} (${queue.join(", ")})`,
+  ];
+  const results: ToolInstallProgressPayload["results"] = [];
+  const started = performance.now();
+  for (let i = 0; i < targets.length; i += 1) {
+    const tool = targets[i];
+    const totalBytes = tool.id === "ollama" ? 1_420_000_000 : 6_800_000;
+    logs.push(`00:0${i}.2  ▸ downloading ${tool.id} archive`);
+    for (const pct of [22, 58, 92]) {
+      emitPreviewInstallProgress({
+        active: true,
+        current_id: tool.id,
+        current_name: tool.name,
+        step: `Downloading ${tool.name}…`,
+        completed: i,
+        total: targets.length,
+        queue,
+        percent: pct,
+        bytes_done: Math.round((totalBytes * pct) / 100),
+        bytes_total: totalBytes,
+        speed_bps: 28_400_000,
+        elapsed_ms: Math.round(performance.now() - started),
+        logs: [...logs],
+        results: [...results],
+      });
+      await new Promise((r) => window.setTimeout(r, 180));
+    }
+    logs.push(`00:0${i + 1}.0  ✓ ${tool.id} · ready`);
+    results.push({
+      id: tool.id,
+      name: tool.name,
+      success: true,
+      message: "Installed in preview mode",
+    });
+  }
+  logs.push(`00:0${targets.length}.4  ✓ setup finished — ready`);
+  const finalState: ToolInstallProgressPayload = {
+    active: false,
+    current_id: null,
+    current_name: null,
+    step: `All ${targets.length} tools ready`,
+    completed: targets.length,
+    total: targets.length,
+    queue,
+    percent: 100,
+    bytes_done: 0,
+    bytes_total: 0,
+    speed_bps: 0,
+    elapsed_ms: Math.round(performance.now() - started),
+    logs,
+    results,
+  };
+  emitPreviewInstallProgress(finalState);
+  return finalState;
+}
+
+export async function getToolInstallState(): Promise<ToolInstallProgressPayload> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInstallProgressPayload>("get_tool_install_state");
+  }
+  return { ...EMPTY_TOOL_INSTALL_STATE };
+}
+
+export async function cancelToolInstall(): Promise<ToolInstallProgressPayload> {
+  if (isTauriRuntime()) {
+    return invoke<ToolInstallProgressPayload>("cancel_tool_install");
+  }
+  return { ...EMPTY_TOOL_INSTALL_STATE };
+}
+
+export async function onToolInstallProgress(
+  handler: (payload: ToolInstallProgressPayload) => void
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<ToolInstallProgressPayload>(
+      "tool-install-progress",
+      (event) => {
+        handler(event.payload);
+      }
+    );
+  }
+  previewInstallListeners.add(handler);
+  return () => {
+    previewInstallListeners.delete(handler);
+  };
 }
 
 export async function saveClipboardImage(
@@ -448,7 +579,7 @@ export async function ptyWrite(id: string, data: string): Promise<void> {
             PROMPT
         );
       } else if (cmd === "pwd") {
-        emitPreviewOutput(id, "/home/montealto/repos/warp-term\r\n" + PROMPT);
+        emitPreviewOutput(id, "/home/user/repos/warp-term\r\n" + PROMPT);
       } else if (cmd.startsWith("git status")) {
         emitPreviewOutput(
           id,

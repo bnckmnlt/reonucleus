@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
+pub const DEFAULT_OLLAMA_MODEL: &str = "qwen3:1.7b";
+
 fn default_ambient_gradient() -> bool {
     true
 }
@@ -58,8 +60,8 @@ impl Default for AppConfig {
             font_family: "default".to_string(),
             padding: 14,
             cursor_style: "bar".to_string(),
-            ai_backend: "auto".to_string(),
-            ollama_model: "llama3.2".to_string(),
+            ai_backend: "ollama".to_string(),
+            ollama_model: DEFAULT_OLLAMA_MODEL.to_string(),
             shell: None,
             ambient_gradient: default_ambient_gradient(),
             gradient_intensity: default_gradient_intensity(),
@@ -118,9 +120,17 @@ pub fn load_config() -> AppConfig {
     let Ok(raw) = fs::read_to_string(path) else {
         return AppConfig::default();
     };
-    serde_json::from_str::<AppConfig>(&raw)
+    let mut cfg = serde_json::from_str::<AppConfig>(&raw)
         .unwrap_or_default()
-        .sanitized()
+        .sanitized();
+    if cfg.ai_backend == "auto"
+        && cfg.ollama_model == "llama3.2"
+        && !crate::tools::is_ollama_model_pulled("llama3.2")
+    {
+        cfg.ai_backend = "ollama".to_string();
+        cfg.ollama_model = DEFAULT_OLLAMA_MODEL.to_string();
+    }
+    cfg
 }
 
 fn write_private_file(path: &PathBuf, content: &str) -> Result<(), String> {
@@ -193,13 +203,22 @@ mod tests {
         let cfg: AppConfig = serde_json::from_str(r#"{"font_size":16}"#).unwrap();
         assert_eq!(cfg.font_size, 16);
         assert_eq!(cfg.preset, "obsidian_glass");
-        assert_eq!(cfg.ollama_model, "llama3.2");
+        assert_eq!(cfg.ai_backend, "ollama");
+        assert_eq!(cfg.ollama_model, "qwen3:1.7b");
         assert!(cfg.ambient_gradient);
         assert_eq!(cfg.gradient_intensity, 0.45);
         assert_eq!(cfg.window_radius, 12);
         assert_eq!(cfg.accent_override, None);
         assert!(!cfg.onboarding_completed);
         assert!(cfg.tui_mouse_selection);
+    }
+
+    #[test]
+    fn default_config_uses_ollama_qwen3() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.ai_backend, "ollama");
+        assert_eq!(cfg.ollama_model, DEFAULT_OLLAMA_MODEL);
+        assert_eq!(cfg.ollama_model, "qwen3:1.7b");
     }
 
     #[test]

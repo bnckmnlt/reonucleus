@@ -132,6 +132,7 @@ pub fn pty_spawn(
     }
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    cmd.env("PATH", crate::tools::augmented_path_env());
 
     let child = pair
         .slave
@@ -397,9 +398,21 @@ pub async fn pty_jump_dir(
             *guard = Some(clean.clone());
         }
         let cmd = format_shell_cd_command(&shell_cmd, &clean);
-        tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, cmd.as_bytes()))
-            .await
-            .map_err(|e| format!("jump_dir task failed: {e}"))??;
+        tauri::async_runtime::spawn_blocking(move || {
+            write_pty_chunked(&writer, cmd.as_bytes())?;
+            if let Some(zbin) = crate::tools::resolve_tool_binary("zoxide") {
+                let mut zcmd = std::process::Command::new(zbin);
+                zcmd.args(["add", &clean]);
+                let _ = crate::proc_util::run_with_timeout(
+                    zcmd,
+                    std::time::Duration::from_millis(1500),
+                    4096,
+                );
+            }
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|e| format!("jump_dir task failed: {e}"))??;
         Ok("jumped".to_string())
     }
 }

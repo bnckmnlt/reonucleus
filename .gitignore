@@ -5,3 +5,9 @@ src-tauri/target/
 .DS_Store
 Thumbs.db
 .serena/
+.env
+.env.*
+*.pem
+*.key
+reonucleus-linux-x64
+reonucleus-windows-x64.exe

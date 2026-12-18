@@ -3,6 +3,7 @@
 mod ai;
 mod config;
 mod history;
+mod installer;
 mod proc_util;
 mod pty;
 mod tools;
@@ -176,6 +177,9 @@ fn main() {
             config::save_sessions,
             tools::check_tools,
             tools::list_shells,
+            installer::install_tools,
+            installer::get_tool_install_state,
+            installer::cancel_tool_install,
             tools::save_clipboard_image,
             tools::clipboard_write_text,
             tools::clipboard_read_text,

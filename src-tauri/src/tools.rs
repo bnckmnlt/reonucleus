@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 #[derive(Serialize, Clone)]
 pub struct ToolStatus {
@@ -9,10 +10,67 @@ pub struct ToolStatus {
     pub description: String,
     pub category: String,
     pub installed: bool,
+    pub default_selected: bool,
     pub install_cmd: String,
 }
 
-fn is_in_paths(bin: &str, path_var: &OsStr) -> bool {
+#[cfg(unix)]
+pub fn managed_prefix_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(env::temp_dir)
+        .join(".local")
+}
+
+#[cfg(unix)]
+pub fn managed_bin_dir() -> PathBuf {
+    managed_prefix_dir().join("bin")
+}
+
+#[cfg(windows)]
+pub fn managed_root_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(env::temp_dir)
+        .join("Reonucleus")
+}
+
+#[cfg(windows)]
+pub fn managed_bin_dir() -> PathBuf {
+    managed_root_dir().join("bin")
+}
+
+#[cfg(windows)]
+pub fn managed_ollama_dir() -> PathBuf {
+    managed_root_dir().join("ollama")
+}
+
+fn extra_search_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        vec![
+            managed_bin_dir(),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ]
+    }
+    #[cfg(windows)]
+    {
+        let mut dirs = vec![managed_bin_dir(), managed_ollama_dir()];
+        if let Some(local) = dirs::data_local_dir() {
+            dirs.push(local.join("Programs").join("Ollama"));
+            dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            dirs.push(home.join(".local").join("bin"));
+            dirs.push(home.join("scoop").join("shims"));
+        }
+        if let Some(roaming) = dirs::data_dir() {
+            dirs.push(roaming.join("npm"));
+        }
+        dirs
+    }
+}
+
+fn find_binary_in_dir(dir: &Path, bin: &str) -> Option<PathBuf> {
     let candidates: Vec<String> = if cfg!(windows) {
         vec![
             bin.to_string(),
@@ -23,70 +81,176 @@ fn is_in_paths(bin: &str, path_var: &OsStr) -> bool {
         vec![bin.to_string()]
     };
 
-    env::split_paths(path_var).any(|dir| candidates.iter().any(|c| dir.join(c).is_file()))
+    candidates
+        .into_iter()
+        .map(|c| dir.join(c))
+        .find(|p| p.is_file())
+}
+
+#[cfg(test)]
+fn is_in_paths(bin: &str, path_var: &std::ffi::OsStr) -> bool {
+    env::split_paths(path_var).any(|dir| find_binary_in_dir(&dir, bin).is_some())
+}
+
+pub fn resolve_tool_binary(bin: &str) -> Option<PathBuf> {
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            if let Some(found) = find_binary_in_dir(&dir, bin) {
+                return Some(found);
+            }
+        }
+    }
+    for dir in extra_search_dirs() {
+        if let Some(found) = find_binary_in_dir(&dir, bin) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn augmented_path_env() -> OsString {
+    let mut dirs = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if !dir.as_os_str().is_empty() && !dirs.iter().any(|existing| existing == &dir) {
+            dirs.push(dir);
+        }
+    };
+
+    push_unique(managed_bin_dir());
+    #[cfg(windows)]
+    {
+        push_unique(managed_ollama_dir());
+        if let Some(local) = dirs::data_local_dir() {
+            push_unique(local.join("Programs").join("Ollama"));
+        }
+    }
+
+    if let Some(current) = env::var_os("PATH") {
+        for dir in env::split_paths(&current) {
+            push_unique(dir);
+        }
+    }
+
+    env::join_paths(dirs).unwrap_or_else(|_| env::var_os("PATH").unwrap_or_default())
+}
+
+pub fn ollama_manifest_rel_path(model: &str) -> Option<PathBuf> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (repo, tag) = match trimmed.split_once(':') {
+        Some((r, t)) if !t.is_empty() => (r, t),
+        Some((r, _)) => (r, "latest"),
+        None => (trimmed, "latest"),
+    };
+    if repo.is_empty() {
+        return None;
+    }
+    let (ns, name) = match repo.split_once('/') {
+        Some((ns, name)) if !ns.is_empty() && !name.is_empty() => (ns, name),
+        Some(_) => return None,
+        None => ("library", repo),
+    };
+    Some(
+        PathBuf::from("manifests")
+            .join("registry.ollama.ai")
+            .join(ns)
+            .join(name)
+            .join(tag),
+    )
+}
+
+pub fn is_ollama_model_pulled(model: &str) -> bool {
+    let Some(rel) = ollama_manifest_rel_path(model) else {
+        return false;
+    };
+    if let Some(models_dir) = env::var_os("OLLAMA_MODELS") {
+        if !models_dir.is_empty() && PathBuf::from(models_dir).join(&rel).is_file() {
+            return true;
+        }
+    }
+    if dirs::home_dir()
+        .map(|home| home.join(".ollama").join("models").join(&rel).is_file())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        for sys_dir in [
+            "/usr/share/ollama/.ollama/models",
+            "/var/lib/ollama/.ollama/models",
+        ] {
+            if Path::new(sys_dir).join(&rel).is_file() {
+                return true;
+            }
+        }
+    }
+    crate::ai::is_model_in_running_ollama(model)
 }
 
 fn is_installed(bin: &str) -> bool {
-    env::var_os("PATH")
-        .map(|path_var| is_in_paths(bin, &path_var))
-        .unwrap_or(false)
+    resolve_tool_binary(bin).is_some()
 }
 
 pub fn check_tools_sync() -> Vec<ToolStatus> {
-    let specs: &[(&str, &str, &str, &str, &str, &str)] = &[
-        (
-            "starship",
-            "Starship Prompt",
-            "Fast, customizable Rust shell prompt",
-            "Recommended",
-            "curl -sS https://starship.rs/install.sh | sh -s -- -y",
-            "winget install --id Starship.Starship -e",
-        ),
-        (
-            "zoxide",
-            "Zoxide (zi)",
-            "Smarter cd command with Alt+Z interactive jump",
-            "Recommended",
-            "curl -sSfL https://raw.githubusercontent.com/ajeetdsouza/zoxide/main/install.sh | sh",
-            "winget install --id ajeetdsouza.zoxide -e",
-        ),
-        (
-            "fzf",
-            "fzf",
-            "Command-line fuzzy finder",
-            "Recommended",
-            "sudo apt-get update && sudo apt-get install -y fzf",
-            "winget install --id junegunn.fzf -e",
-        ),
-        (
-            "ollama",
-            "Ollama",
-            "Run local AI models offline",
-            "AI Backend",
-            "curl -fsSL https://ollama.com/install.sh | sh",
-            "winget install --id Ollama.Ollama -e",
-        ),
-        (
-            "claude",
-            "Claude Code CLI",
-            "Fast AI assistant backend for Alt+A",
-            "AI Backend",
-            "npm install -g @anthropic-ai/claude-code",
-            "npm install -g @anthropic-ai/claude-code",
-        ),
-    ];
+    let has_ollama_bin = resolve_tool_binary("ollama").is_some();
+    let has_qwen = is_ollama_model_pulled(crate::config::DEFAULT_OLLAMA_MODEL);
+    let ollama_desc = if has_ollama_bin && !has_qwen {
+        "Ollama CLI detected — click Install to pull Qwen3 1.7B fast reasoning model in background"
+    } else {
+        "Built-in local AI engine & fast reasoning model for Alt+A (headless CLI, no subscription)"
+    };
 
-    specs
-        .iter()
-        .map(|&(id, name, description, category, unix_cmd, win_cmd)| ToolStatus {
-            id: id.to_string(),
-            name: name.to_string(),
-            description: description.to_string(),
-            category: category.to_string(),
-            installed: is_installed(id),
-            install_cmd: if cfg!(windows) { win_cmd } else { unix_cmd }.to_string(),
-        })
-        .collect()
+    vec![
+        ToolStatus {
+            id: "ollama".to_string(),
+            name: "Ollama + Qwen3 1.7B".to_string(),
+            description: ollama_desc.to_string(),
+            category: "Recommended".to_string(),
+            installed: has_ollama_bin && has_qwen,
+            default_selected: true,
+            install_cmd: "Headless background setup (ollama CLI + qwen3:1.7b)".to_string(),
+        },
+        ToolStatus {
+            id: "starship".to_string(),
+            name: "Starship Prompt".to_string(),
+            description: "Fast, customizable Rust shell prompt".to_string(),
+            category: "Recommended".to_string(),
+            installed: is_installed("starship"),
+            default_selected: true,
+            install_cmd: "Headless background setup (starship binary)".to_string(),
+        },
+        ToolStatus {
+            id: "zoxide".to_string(),
+            name: "Zoxide (zi)".to_string(),
+            description: "Smarter cd command with Alt+Z interactive jump".to_string(),
+            category: "Recommended".to_string(),
+            installed: is_installed("zoxide"),
+            default_selected: true,
+            install_cmd: "Headless background setup (zoxide binary)".to_string(),
+        },
+        ToolStatus {
+            id: "fzf".to_string(),
+            name: "fzf".to_string(),
+            description: "Command-line fuzzy finder".to_string(),
+            category: "Recommended".to_string(),
+            installed: is_installed("fzf"),
+            default_selected: true,
+            install_cmd: "Headless background setup (fzf binary)".to_string(),
+        },
+        ToolStatus {
+            id: "claude".to_string(),
+            name: "Claude Code CLI".to_string(),
+            description: "Optional Anthropic CLI (requires active subscription & Node.js)"
+                .to_string(),
+            category: "Optional Cloud CLI".to_string(),
+            installed: is_installed("claude"),
+            default_selected: false,
+            install_cmd: "npm install -g @anthropic-ai/claude-code".to_string(),
+        },
+    ]
 }
 
 #[tauri::command]
@@ -842,7 +1006,45 @@ mod tests {
     fn check_tools_returns_expected_ids() {
         let tools = check_tools_sync();
         let ids: Vec<&str> = tools.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, vec!["starship", "zoxide", "fzf", "ollama", "claude"]);
+        assert_eq!(ids, vec!["ollama", "starship", "zoxide", "fzf", "claude"]);
+        assert!(tools[0].default_selected);
+        assert!(!tools[4].default_selected);
+    }
+
+    #[test]
+    fn ollama_manifest_rel_path_parses_tags_and_namespaces() {
+        assert_eq!(
+            ollama_manifest_rel_path("qwen3:1.7b"),
+            Some(
+                PathBuf::from("manifests")
+                    .join("registry.ollama.ai")
+                    .join("library")
+                    .join("qwen3")
+                    .join("1.7b")
+            )
+        );
+        assert_eq!(
+            ollama_manifest_rel_path("llama3.2"),
+            Some(
+                PathBuf::from("manifests")
+                    .join("registry.ollama.ai")
+                    .join("library")
+                    .join("llama3.2")
+                    .join("latest")
+            )
+        );
+        assert_eq!(
+            ollama_manifest_rel_path("custom/my-model:v2"),
+            Some(
+                PathBuf::from("manifests")
+                    .join("registry.ollama.ai")
+                    .join("custom")
+                    .join("my-model")
+                    .join("v2")
+            )
+        );
+        assert_eq!(ollama_manifest_rel_path("  "), None);
+        assert_eq!(ollama_manifest_rel_path("bad/"), None);
     }
 
     #[test]

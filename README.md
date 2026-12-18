@@ -16,13 +16,13 @@ A compact (~4.7 MB), fast, cross-platform Rust + Tauri v2 smart terminal with ne
   - `Alt+Z` / `Alt+C` — Recent directories (`zoxide`) / Browse all directories under `$HOME`
   - `Ctrl+T` — Fuzzy file path picker
   - `Alt+F` — Centered floating scratchpad terminal pane
-- **Built-in AI Command Bar (`Alt+A`)**: **Enhance Prompt**, **Suggest Cmd**, and **Ask AI** using your local `claude`, `ollama`, or `agy` CLI — with safe bracketed-paste **Insert** and **Run** (restricted to `Suggest Cmd` mode).
+- **Built-in AI Command Bar (`Alt+A`)**: **Enhance Prompt**, **Suggest Cmd**, and **Ask AI** powered by default by headless local `ollama` (`qwen3:1.7b` fast reasoning model, no subscription required), with optional `agy` or `claude` CLI support — plus safe bracketed-paste **Insert** and **Run** (restricted to `Suggest Cmd` mode).
 - **Customizable Appearance & Typography (`Alt+,`)**:
   - Translucent Glass vs Solid mode, Warp-style ambient gradient backdrop, custom accents, window corner radius, and 8 curated themes (`Obsidian Glass`, `Nordic Frost`, `Cyber Dusk`, `Solid Graphite`, `Daylight Paper`, `Cloudy Mist`, `One Dark`, `Retro CRT`) with WCAG AA TUI contrast (`minimumContrastRatio: 4.5`).
   - Nerd Font–compatible terminal font selector (`JetBrainsMono`, `FiraCode`, `CaskaydiaCove`, `GeistMono`, `MesloLGS`, `Hack`).
   - Rebindable keyboard shortcuts with live duplicate/conflict detection.
   - Auto-detected shell selector (Windows: PowerShell 7, Windows PowerShell, Git Bash, WSL, cmd; Linux: Bash, Zsh, Fish, Nushell).
-- **Clipboard Image Paste & First-Launch Setup**: Native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V` / Right-Click Paste) and file drag-and-drop across AI CLIs (`agy`, `claude`, `codex`) and shells on Linux & Windows, plus one-click tool detection (`starship`, `zoxide`, `fzf`, `ollama`, `claude`).
+- **Clipboard Image Paste & Silent Background Tool Setup**: Native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V` / Right-Click Paste) and file drag-and-drop across AI CLIs (`agy`, `claude`, `codex`) and shells on Linux & Windows, plus silent background CLI setup (`ollama` + `qwen3:1.7b` without desktop GUI popups, `starship`, `zoxide`, `fzf`, and optional `claude`).
 
 ## Security
 

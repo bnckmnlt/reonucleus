@@ -55,6 +55,31 @@ export interface ToolStatus {
   category: string;
   installed: boolean;
   install_cmd: string;
+  default_selected?: boolean;
+}
+
+export interface ToolInstallItemResult {
+  id: string;
+  name: string;
+  success: boolean;
+  message: string;
+}
+
+export interface ToolInstallProgressPayload {
+  active: boolean;
+  current_id: string | null;
+  current_name: string | null;
+  step: string;
+  completed: number;
+  total: number;
+  queue?: string[];
+  percent?: number | null;
+  bytes_done?: number;
+  bytes_total?: number;
+  speed_bps?: number;
+  elapsed_ms?: number;
+  logs?: string[];
+  results: ToolInstallItemResult[];
 }
 
 export interface ShellOption {

@@ -776,10 +776,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         value={config.ai_backend}
                         ariaLabel="AI backend"
                         options={[
-                          { value: "auto", label: "auto (detect in PATH)" },
-                          { value: "claude", label: "claude" },
-                          { value: "ollama", label: "ollama" },
+                          { value: "ollama", label: "ollama (built-in local AI)" },
+                          { value: "auto", label: "auto (prefer local ollama)" },
                           { value: "agy", label: "agy" },
+                          { value: "claude", label: "claude (subscription CLI)" },
                         ]}
                         onChange={(v) =>
                           onUpdateConfig({
@@ -798,7 +798,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           Ollama model
                         </label>
                         <p className="setting-row-subtitle">
-                          Model tag passed when using the ollama backend
+                          Lightweight local reasoning model (default: qwen3:1.7b, auto-pulled by Tool Setup)
                         </p>
                       </div>
                       <input
@@ -808,13 +808,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         autoComplete="off"
                         spellCheck={false}
                         className="setting-input"
-                        placeholder="llama3.2"
+                        placeholder="qwen3:1.7b"
                         value={config.ollama_model}
                         onChange={(e) =>
                           onUpdateConfig({ ollama_model: e.target.value })
                         }
                       />
                     </div>
+
+                    {onOpenOnboarding && (
+                      <div className="setting-row">
+                        <div className="setting-row-copy">
+                          <div className="setting-row-title">
+                            Local AI &amp; CLI Tool Setup
+                          </div>
+                          <p className="setting-row-subtitle">
+                            Install or repair headless Ollama + Qwen3 1.7B and recommended CLI tools
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="onboarding-skip-btn"
+                          onClick={onOpenOnboarding}
+                        >
+                          Run Tool Setup
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 

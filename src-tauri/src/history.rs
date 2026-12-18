@@ -114,7 +114,10 @@ pub async fn load_history() -> Vec<String> {
 #[tauri::command]
 pub async fn load_zoxide_dirs() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let mut cmd = std::process::Command::new("zoxide");
+        let Some(zoxide_bin) = crate::tools::resolve_tool_binary("zoxide") else {
+            return Vec::new();
+        };
+        let mut cmd = std::process::Command::new(zoxide_bin);
         cmd.args(["query", "-l"]);
         match crate::proc_util::run_with_timeout(cmd, Duration::from_millis(2500), 512 * 1024) {
             Ok(out) if out.success => String::from_utf8_lossy(&out.stdout)

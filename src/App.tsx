@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  AlertTriangle,
   AppWindow,
   ArrowDownLeft,
   ArrowDownRight,
   ArrowUpLeft,
   ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronUp,
   CircleDot,
@@ -22,7 +24,11 @@ import {
   X,
 } from "lucide-react";
 import { AiCommandBar } from "./components/AiCommandBar";
-import { OnboardingModal } from "./components/OnboardingModal";
+import {
+  OnboardingModal,
+  formatBytesCompact,
+  renderTuiBlockBar,
+} from "./components/OnboardingModal";
 import { QuickOverlay } from "./components/QuickOverlay";
 import { SettingsModal } from "./components/SettingsModal";
 import { TerminalContextMenu } from "./components/TerminalContextMenu";
@@ -44,9 +50,12 @@ import {
 } from "./components/TerminalPane";
 import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
+  cancelToolInstall,
   copyTextToClipboard,
   forceQuitApp,
   getHomeDir,
+  getToolInstallState,
+  installTools,
   isTauriRuntime,
   listenPtyExit,
   listenPtyOutput,
@@ -56,6 +65,7 @@ import {
   loadHistory,
   loadSessionsJson,
   loadZoxideDirs,
+  onToolInstallProgress,
   ptyGetCwds,
   ptyJumpDir,
   ptyKill,
@@ -74,6 +84,7 @@ import type {
   SplitNode,
   TerminalSession,
   TerminalTab,
+  ToolInstallProgressPayload,
 } from "./types";
 
 let idSeq = 1;
@@ -347,6 +358,9 @@ export const App: React.FC = () => {
   const [settingsInitialSection, setSettingsInitialSection] =
     useState<SettingsSection>("appearance");
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [toolInstallState, setToolInstallState] =
+    useState<ToolInstallProgressPayload | null>(null);
+  const [installBannerDismissed, setInstallBannerDismissed] = useState(false);
   const [aiBarOpen, setAiBarOpen] = useState(false);
   const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(
     undefined
@@ -463,6 +477,28 @@ export const App: React.FC = () => {
     void loadHistory().then((items) => {
       setDiskHistory(items);
     });
+    let unlistenToolProgress: (() => void) | undefined;
+    let toolEffectDisposed = false;
+    void getToolInstallState()
+      .then((state) => {
+        if (!toolEffectDisposed && (state.active || state.total > 0)) {
+          setToolInstallState(state);
+        }
+      })
+      .catch(() => {});
+    void onToolInstallProgress((payload) => {
+      if (toolEffectDisposed) return;
+      setToolInstallState(payload);
+      if (payload.active) {
+        setInstallBannerDismissed(false);
+      }
+    }).then((unlisten) => {
+      if (toolEffectDisposed) {
+        unlisten();
+      } else {
+        unlistenToolProgress = unlisten;
+      }
+    });
     void Promise.all([getHomeDir(), loadSessionsJson()])
       .then(([home, raw]) => {
         setHomeDir(home);
@@ -494,7 +530,28 @@ export const App: React.FC = () => {
       .finally(() => {
         sessionsHydratedRef.current = true;
       });
+    return () => {
+      toolEffectDisposed = true;
+      unlistenToolProgress?.();
+    };
   }, []);
+
+  useEffect(() => {
+    if (
+      !toolInstallState ||
+      toolInstallState.active ||
+      toolInstallState.total === 0 ||
+      installBannerDismissed
+    ) {
+      return;
+    }
+    const allSucceeded = toolInstallState.results.every((r) => r.success);
+    if (!allSucceeded) return;
+    const timer = window.setTimeout(() => {
+      setInstallBannerDismissed(true);
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [toolInstallState, installBannerDismissed]);
 
   // Debounce-save sessions whenever sessions or activeSessionId change
   useEffect(() => {
@@ -695,6 +752,79 @@ export const App: React.FC = () => {
       }, 180);
       return next;
     });
+  }, []);
+
+  const handleStartBackgroundInstall = useCallback(
+    (toolIds: string[]) => {
+      if (toolIds.length === 0) return;
+      setInstallBannerDismissed(false);
+      if (toolIds.includes("ollama")) {
+        const patch: Partial<AppConfig> = { ai_backend: "ollama" };
+        if (
+          config.ollama_model === "llama3.2" ||
+          !config.ollama_model.trim()
+        ) {
+          patch.ollama_model = "qwen3:1.7b";
+        }
+        handleUpdateConfig(patch);
+      }
+      setToolInstallState({
+        active: true,
+        current_id: toolIds[0] ?? null,
+        current_name: null,
+        step: "Starting background tool setup…",
+        completed: 0,
+        total: toolIds.length,
+        queue: [...toolIds],
+        percent: null,
+        bytes_done: 0,
+        bytes_total: 0,
+        speed_bps: 0,
+        elapsed_ms: 0,
+        logs: [
+          `00:00.0  ▸ queued ${toolIds.length} package${toolIds.length === 1 ? "" : "s"} (${toolIds.join(", ")})`,
+        ],
+        results: [],
+      });
+      void installTools(toolIds)
+        .then((returnedState) => {
+          setToolInstallState((prev) =>
+            !prev ||
+            !returnedState.active ||
+            (prev.active && prev.completed === 0 && prev.results.length === 0)
+              ? returnedState
+              : prev
+          );
+        })
+        .catch((err) => {
+          setToolInstallState({
+            active: false,
+            current_id: null,
+            current_name: null,
+            step: "",
+            completed: toolIds.length,
+            total: toolIds.length,
+            results: toolIds.map((id) => ({
+              id,
+              name: id,
+              success: false,
+              message:
+                err instanceof Error ? err.message : "Tool installation failed",
+            })),
+          });
+        });
+    },
+    [config.ollama_model, handleUpdateConfig]
+  );
+
+  const handleCancelBackgroundInstall = useCallback(() => {
+    void cancelToolInstall()
+      .then((returnedState) => {
+        setToolInstallState(returnedState);
+      })
+      .catch(() => {
+        // Ignore transient IPC errors; the progress stream updates on completion.
+      });
   }, []);
 
   // Actions
@@ -2159,6 +2289,109 @@ export const App: React.FC = () => {
             </span>
           </div>
         )}
+        {!showOnboarding &&
+          toolInstallState &&
+          (toolInstallState.active ||
+            (toolInstallState.total > 0 && !installBannerDismissed)) && (
+            <div className="tool-install-pill" role="status" aria-live="polite">
+              {toolInstallState.active ? (
+                (() => {
+                  const stepPct =
+                    typeof toolInstallState.percent === "number" &&
+                    Number.isFinite(toolInstallState.percent)
+                      ? Math.max(0, Math.min(100, toolInstallState.percent))
+                      : null;
+                  const ratio =
+                    stepPct !== null
+                      ? stepPct / 100
+                      : toolInstallState.total > 0
+                        ? Math.min(
+                            0.99,
+                            (toolInstallState.completed + 0.12) /
+                              toolInstallState.total
+                          )
+                        : 0;
+                  const pctNum = Math.round(ratio * 100);
+                  const speedText =
+                    (toolInstallState.speed_bps ?? 0) > 0
+                      ? ` · ${formatBytesCompact(toolInstallState.speed_bps ?? 0)}/s`
+                      : "";
+                  return (
+                    <>
+                      <span className="tool-install-pill-meter" aria-hidden="true">
+                        [{renderTuiBlockBar(ratio, 8)}] {pctNum}%
+                      </span>
+                      <span className="tool-install-pill-text">
+                        {(toolInstallState.step ||
+                          `Installing ${toolInstallState.current_name ?? "tools"}…`) +
+                          speedText}
+                      </span>
+                      <button
+                        type="button"
+                        className="tool-install-pill-link"
+                        onClick={() => setShowOnboarding(true)}
+                      >
+                        TUI ↗
+                      </button>
+                    </>
+                  );
+                })()
+              ) : (() => {
+                const failedCount = toolInstallState.results.filter(
+                  (r) => !r.success
+                ).length;
+                if (failedCount === 0) {
+                  return (
+                    <>
+                      <Check
+                        size={14}
+                        className="tool-install-pill-icon is-success"
+                        aria-hidden="true"
+                      />
+                      <span className="tool-install-pill-text">
+                        Tools ready ({toolInstallState.results.length} installed)
+                      </span>
+                      <button
+                        type="button"
+                        className="tool-install-pill-close"
+                        aria-label="Dismiss tool setup status"
+                        onClick={() => setInstallBannerDismissed(true)}
+                      >
+                        <X size={15} aria-hidden="true" />
+                      </button>
+                    </>
+                  );
+                }
+                return (
+                  <>
+                    <AlertTriangle
+                      size={14}
+                      className="tool-install-pill-icon is-warn"
+                      aria-hidden="true"
+                    />
+                    <span className="tool-install-pill-text">
+                      {`${failedCount} tool setup issue${failedCount > 1 ? "s" : ""}`}
+                    </span>
+                    <button
+                      type="button"
+                      className="tool-install-pill-link"
+                      onClick={() => setShowOnboarding(true)}
+                    >
+                      Details
+                    </button>
+                    <button
+                      type="button"
+                      className="tool-install-pill-close"
+                      aria-label="Dismiss tool setup status"
+                      onClick={() => setInstallBannerDismissed(true)}
+                    >
+                      <X size={15} aria-hidden="true" />
+                    </button>
+                  </>
+                );
+              })()}
+            </div>
+          )}
       </main>
 
       {activeModal === "settings" && (
@@ -2180,7 +2413,14 @@ export const App: React.FC = () => {
 
       {showOnboarding && (
         <OnboardingModal
-          onInstallCommands={(cmd) => handleSendToActivePane(cmd, false)}
+          installState={toolInstallState}
+          onStartBackgroundInstall={handleStartBackgroundInstall}
+          onCancelInstall={handleCancelBackgroundInstall}
+          onMarkSeen={() => {
+            if (!config.onboarding_completed) {
+              handleUpdateConfig({ onboarding_completed: true });
+            }
+          }}
           onComplete={() => {
             setShowOnboarding(false);
             if (!config.onboarding_completed) {
