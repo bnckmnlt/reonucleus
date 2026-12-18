@@ -22,7 +22,7 @@ A compact (~4.7 MB), fast, cross-platform Rust + Tauri v2 smart terminal with ne
   - Nerd Font–compatible terminal font selector (`JetBrainsMono`, `FiraCode`, `CaskaydiaCove`, `GeistMono`, `MesloLGS`, `Hack`).
   - Rebindable keyboard shortcuts with live duplicate/conflict detection.
   - Auto-detected shell selector (Windows: PowerShell 7, Windows PowerShell, Git Bash, WSL, cmd; Linux: Bash, Zsh, Fish, Nushell).
-- **Clipboard Image Paste & Silent Background Tool Setup**: Native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V` / Right-Click Paste) and file drag-and-drop across AI CLIs (`agy`, `claude`, `codex`) and shells on Linux & Windows, plus silent background CLI setup (`ollama` + `qwen3:1.7b` without desktop GUI popups, `starship`, `zoxide`, `fzf`, and optional `claude`).
+- **Clipboard Image Paste, Silent Tool Setup & Self-Updater**: Native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V` / Right-Click Paste) and file drag-and-drop across AI CLIs (`agy`, `claude`, `codex`) and shells on Linux & Windows, silent background CLI setup (`ollama` + `qwen3:1.7b` without desktop GUI popups, `starship`, `zoxide`, `fzf`, and optional `claude`), and manual or automatic in-app updates in **Settings → About**.
 
 ## Security
 
@@ -32,6 +32,7 @@ Reonucleus is hardened for local desktop use:
 - **Shell & CLI validation**: `pty_spawn` only accepts shells returned by `list_shells()`, `ollama_model` rejects leading `-` and unsafe characters, and directory jumps single-quote absolute paths (`cd -- '...'`).
 - **Owner-only local files**: `config.json`, `sessions.json` (capped at 2 MB), and pasted clipboard temp PNGs (capped at 20 MB, created with `create_new(true)`, auto-pruned after 24h) use `0o600` permissions on Unix.
 - **Non-blocking & Timeout-guarded Execution**: All clipboard, directory, history, and AI CLI subprocesses run off the main GUI thread with hard timeouts (`2.5s` clipboard/zoxide, `45s` AI), output size caps, sandboxed `agy` print mode, and emergency recovery (`Ctrl+Alt+Shift+Q` Force Quit, `Shift+Click` close, and right-click **Force Reset Pane**).
+- **SHA-256 Verified Self-Updates**: In-app updates fetch exclusively from official GitHub Releases (`https://github.com/bnckmnlt/reonucleus/releases/download/`), verify exact file size, ELF/PE headers, and cryptographic SHA-256 digest before atomically replacing the binary without interrupting running shell sessions.
 - **CI Guardrails**: GitHub Actions verifies manifest/tag version parity and runs `tsc --noEmit`, `vite build`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` on both Linux and Windows.
 
 ## Installation

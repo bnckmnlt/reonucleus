@@ -609,6 +609,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
           sel.downClientY = e.clientY;
           sel.lastClientX = e.clientX;
           sel.lastClientY = e.clientY;
+          startEdgeScrollTimer();
         }
         flipShiftKeyIfTui(e);
       }
@@ -672,6 +673,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     const handleWindowMouseUp = () => {
       if (!sel.isPointerSelecting) return;
+      stopEdgeScrollTimer();
       recordSelectionRange(entry);
       composeSelectionText(entry);
       sel.isPointerSelecting = false;
@@ -916,40 +918,50 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       passive: false,
     });
 
-    const edgeScrollTimer = window.setInterval(() => {
-      if (!sel.isPointerSelecting || !sel.hasDragged) return;
-      const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
-      const rect = screenEl.getBoundingClientRect();
-      const edgeZone = 4;
-      const dir: -1 | 0 | 1 =
-        sel.lastClientY < rect.top + edgeZone
-          ? -1
-          : sel.lastClientY > rect.bottom - edgeZone
-            ? 1
-            : 0;
-      if (dir === 0) {
-        sel.tuiBoundaryDir = 0;
-        return;
+    let edgeScrollTimer: number | null = null;
+    const stopEdgeScrollTimer = () => {
+      if (edgeScrollTimer !== null) {
+        window.clearInterval(edgeScrollTimer);
+        edgeScrollTimer = null;
       }
+    };
+    const startEdgeScrollTimer = () => {
+      if (edgeScrollTimer !== null) return;
+      edgeScrollTimer = window.setInterval(() => {
+        if (!sel.isPointerSelecting || !sel.hasDragged) return;
+        const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
+        const rect = screenEl.getBoundingClientRect();
+        const edgeZone = 4;
+        const dir: -1 | 0 | 1 =
+          sel.lastClientY < rect.top + edgeZone
+            ? -1
+            : sel.lastClientY > rect.bottom - edgeZone
+              ? 1
+              : 0;
+        if (dir === 0) {
+          sel.tuiBoundaryDir = 0;
+          return;
+        }
 
-      if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
-        const fast =
-          sel.lastClientY < rect.top - 10 || sel.lastClientY > rect.bottom + 10
-            ? 3
-            : 1;
-        term.scrollLines(dir * fast);
-        extendSelectionAtPointer();
-        recordSelectionRange(entry);
-        composeSelectionText(entry);
-      } else if (
-        (term.buffer.active.type === "alternate" ||
-          term.modes.mouseTrackingMode !== "none") &&
-        sel.tuiBoundaryDir !== dir &&
-        !sel.pendingTuiBeforeLines
-      ) {
-        sendTuiScrollAndTrackSelection(dir, 1);
-      }
-    }, 80);
+        if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
+          const fast =
+            sel.lastClientY < rect.top - 10 || sel.lastClientY > rect.bottom + 10
+              ? 3
+              : 1;
+          term.scrollLines(dir * fast);
+          extendSelectionAtPointer();
+          recordSelectionRange(entry);
+          composeSelectionText(entry);
+        } else if (
+          (term.buffer.active.type === "alternate" ||
+            term.modes.mouseTrackingMode !== "none") &&
+          sel.tuiBoundaryDir !== dir &&
+          !sel.pendingTuiBeforeLines
+        ) {
+          sendTuiScrollAndTrackSelection(dir, 1);
+        }
+      }, 80);
+    };
 
     const dataDisposable = term.onData((data) => {
       void ptyWrite(paneId, data);
@@ -996,7 +1008,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (resizeRafId !== null) {
         window.cancelAnimationFrame(resizeRafId);
       }
-      window.clearInterval(edgeScrollTimer);
+      stopEdgeScrollTimer();
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste, true);
       host.removeEventListener("copy", handleDomCopy, true);

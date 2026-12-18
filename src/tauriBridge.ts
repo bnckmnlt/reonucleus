@@ -5,6 +5,7 @@ import type {
   AiMode,
   AiResponse,
   AppConfig,
+  AppUpdateState,
   PtyExitPayload,
   PtyOutputPayload,
   ShellOption,
@@ -105,6 +106,10 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     typeof raw?.tui_mouse_selection === "boolean"
       ? raw.tui_mouse_selection
       : true;
+  const auto_update =
+    typeof base.auto_update === "boolean"
+      ? base.auto_update
+      : DEFAULT_CONFIG.auto_update;
   return {
     surface_style,
     opacity,
@@ -123,6 +128,7 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     onboarding_completed,
     shortcuts,
     tui_mouse_selection,
+    auto_update,
   };
 }
 
@@ -351,6 +357,73 @@ export async function onToolInstallProgress(
   };
 }
 
+const DEFAULT_PREVIEW_UPDATE_STATE: AppUpdateState = {
+  phase: "idle",
+  current_version: __APP_VERSION__,
+  latest_version: null,
+  update_available: false,
+  applied_version: null,
+  release_url: null,
+  release_notes: null,
+  asset_name: null,
+  asset_size: 0,
+  bytes_done: 0,
+  speed_bps: 0,
+  percent: null,
+  can_self_update: false,
+  message: "Check GitHub Releases for the latest portable build",
+};
+
+const previewUpdateListeners = new Set<(payload: AppUpdateState) => void>();
+
+export async function getAppUpdateState(): Promise<AppUpdateState> {
+  if (isTauriRuntime()) {
+    return invoke<AppUpdateState>("get_app_update_state");
+  }
+  return { ...DEFAULT_PREVIEW_UPDATE_STATE };
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateState> {
+  if (isTauriRuntime()) {
+    return invoke<AppUpdateState>("check_app_update");
+  }
+  const state: AppUpdateState = {
+    ...DEFAULT_PREVIEW_UPDATE_STATE,
+    phase: "up_to_date",
+    latest_version: __APP_VERSION__,
+    message: `You're on the latest version (v${__APP_VERSION__})`,
+  };
+  for (const fn of previewUpdateListeners) fn(state);
+  return state;
+}
+
+export async function installAppUpdate(): Promise<AppUpdateState> {
+  if (isTauriRuntime()) {
+    return invoke<AppUpdateState>("install_app_update");
+  }
+  return { ...DEFAULT_PREVIEW_UPDATE_STATE };
+}
+
+export async function relaunchApp(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("relaunch_app");
+  }
+}
+
+export async function onAppUpdateProgress(
+  handler: (payload: AppUpdateState) => void
+): Promise<() => void> {
+  if (isTauriRuntime()) {
+    return listen<AppUpdateState>("app-update-progress", (event) => {
+      handler(event.payload);
+    });
+  }
+  previewUpdateListeners.add(handler);
+  return () => {
+    previewUpdateListeners.delete(handler);
+  };
+}
+
 export async function saveClipboardImage(
   bytes: number[]
 ): Promise<string | null> {
@@ -528,7 +601,7 @@ export async function ptySpawn(
   window.setTimeout(() => {
     emitPreviewOutput(
       id,
-      `\x1b[2mWarpTerm 0.1.0 · ${cols}×${rows} · Ctrl+R history · Alt+A AI · Alt+, settings\x1b[0m\r\n${PROMPT}`
+      `\x1b[2mReonucleus v${__APP_VERSION__} · ${cols}×${rows} · Ctrl+R history · Alt+A AI · Alt+, settings\x1b[0m\r\n${PROMPT}`
     );
   }, 16);
 }

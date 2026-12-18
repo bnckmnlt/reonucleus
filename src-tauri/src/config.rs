@@ -48,6 +48,8 @@ pub struct AppConfig {
     pub shortcuts: HashMap<String, String>,
     #[serde(default = "default_tui_mouse_selection")]
     pub tui_mouse_selection: bool,
+    #[serde(default)]
+    pub auto_update: bool,
 }
 
 impl Default for AppConfig {
@@ -70,6 +72,7 @@ impl Default for AppConfig {
             onboarding_completed: false,
             shortcuts: HashMap::new(),
             tui_mouse_selection: true,
+            auto_update: false,
         }
     }
 }
@@ -211,6 +214,7 @@ mod tests {
         assert_eq!(cfg.accent_override, None);
         assert!(!cfg.onboarding_completed);
         assert!(cfg.tui_mouse_selection);
+        assert!(!cfg.auto_update);
     }
 
     #[test]

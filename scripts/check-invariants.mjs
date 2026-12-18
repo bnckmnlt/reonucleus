@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
@@ -103,6 +104,65 @@ for (const [file, nonTest] of nonTestSources.entries()) {
       errors.push(
         `src-tauri/src/${file}:${i + 1} defines ungated fn '${fnName}' with no non-test caller (gate with #[cfg(test)] or #[cfg(any(unix, test))])`
       );
+    }
+  }
+}
+
+// 6. CSS backdrop-filter scoping (prevent WebKitGTK CPU blur on .app-shell or solid surfaces)
+const cssNoComments = stylesCss.replace(/\/\*[\s\S]*?\*\//g, "");
+for (const m of cssNoComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  const selectorRaw = m[1].trim();
+  const body = m[2];
+  if (!/\bbackdrop-filter\s*:/.test(body)) continue;
+  const selectors = selectorRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const sel of selectors) {
+    if (!sel.startsWith(':root[data-surface="glass"]') || sel.includes(".app-shell")) {
+      errors.push(
+        `src/styles.css applies backdrop-filter on "${sel}" (scope strictly under :root[data-surface="glass"] and never on .app-shell)`
+      );
+    }
+  }
+}
+
+// 7. Personal-path and secret-token leak scan across non-ignored repo files
+const leakPatterns = [
+  /\/home\/(?!user\b|dev\b)[a-zA-Z0-9._-]+\//,
+  /\/Users\/(?!user\b|dev\b)[a-zA-Z0-9._-]+\//,
+  /C:\\Users\\(?!dev\b|user\b)[a-zA-Z0-9._-]+\\/,
+  /\/mnt\/data\//,
+  /[a-zA-Z0-9._%+-]+@gmail\./i,
+  new RegExp(["gh", "p_[A-Za-z0-9]{20,}"].join("")),
+  new RegExp(["github_", "pat_[A-Za-z0-9_]{20,}"].join("")),
+  /BEGIN [A-Z ]*PRIVATE KEY/,
+  new RegExp(["AI", "za[0-9A-Za-z_-]{20,}"].join("")),
+  /\bsk-[A-Za-z0-9]{20,}/,
+];
+const binaryExts = new Set([".png", ".ico", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".exe"]);
+let repoFiles = [];
+try {
+  repoFiles = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], {
+    cwd: root,
+    encoding: "utf8",
+  })
+    .split("\n")
+    .map((f) => f.trim())
+    .filter(Boolean);
+} catch {
+  repoFiles = [];
+}
+for (const rel of repoFiles) {
+  if (rel === "scripts/check-invariants.mjs") continue;
+  if (binaryExts.has(path.extname(rel).toLowerCase())) continue;
+  const abs = path.join(root, rel);
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) continue;
+  const content = fs.readFileSync(abs, "utf8");
+  for (const pat of leakPatterns) {
+    if (pat.test(content)) {
+      errors.push(`${rel} matched repo-safety leak pattern ${pat}`);
+      break;
     }
   }
 }

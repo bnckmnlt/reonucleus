@@ -1,4 +1,4 @@
-# Design System — WarpTerm (ui-sdk.dev × Warp)
+# Design System — Reonucleus (ui-sdk.dev × Warp)
 
 Extracted from **https://ui-sdk.dev** and fused with **Warp's** translucent ambient-gradient terminal layout.
 

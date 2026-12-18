@@ -24,14 +24,35 @@ import {
   X,
 } from "lucide-react";
 import { AiCommandBar } from "./components/AiCommandBar";
-import {
-  OnboardingModal,
-  formatBytesCompact,
-  renderTuiBlockBar,
-} from "./components/OnboardingModal";
 import { QuickOverlay } from "./components/QuickOverlay";
-import { SettingsModal } from "./components/SettingsModal";
 import { TerminalContextMenu } from "./components/TerminalContextMenu";
+import {
+  FLOATING_PIN_OPTIONS,
+  clampFloatingSize,
+  collectLeafIds,
+  computeAccentContrast,
+  createSession,
+  createTab,
+  formatBytesCompact,
+  getDefaultFloatingSize,
+  nextId,
+  parseSavedSessions,
+  removeLeaf,
+  renderTuiBlockBar,
+  splitLeaf,
+} from "./treeUtils";
+
+const SettingsModal = React.lazy(() =>
+  import("./components/SettingsModal").then((m) => ({
+    default: m.SettingsModal,
+  }))
+);
+
+const OnboardingModal = React.lazy(() =>
+  import("./components/OnboardingModal").then((m) => ({
+    default: m.OnboardingModal,
+  }))
+);
 import {
   TerminalPane,
   clearTerminalSearch,
@@ -51,10 +72,13 @@ import {
 import { getShortcut, matchesShortcut } from "./shortcuts";
 import {
   cancelToolInstall,
+  checkAppUpdate,
   copyTextToClipboard,
   forceQuitApp,
+  getAppUpdateState,
   getHomeDir,
   getToolInstallState,
+  installAppUpdate,
   installTools,
   isTauriRuntime,
   listenPtyExit,
@@ -65,11 +89,13 @@ import {
   loadHistory,
   loadSessionsJson,
   loadZoxideDirs,
+  onAppUpdateProgress,
   onToolInstallProgress,
   ptyGetCwds,
   ptyJumpDir,
   ptyKill,
   ptyWrite,
+  relaunchApp,
   saveConfig,
   saveSessionsJson,
 } from "./tauriBridge";
@@ -78,6 +104,7 @@ import type {
   ActiveModal,
   AiMode,
   AppConfig,
+  AppUpdateState,
   FloatingPinPosition,
   SettingsSection,
   SplitDirection,
@@ -86,257 +113,6 @@ import type {
   TerminalTab,
   ToolInstallProgressPayload,
 } from "./types";
-
-let idSeq = 1;
-function nextId(prefix: string): string {
-  idSeq += 1;
-  return `${prefix}-${Date.now().toString(36)}-${idSeq}`;
-}
-
-function bumpIdSeqFromId(id: string): void {
-  const match = /-(\d+)$/.exec(id);
-  if (match) {
-    const num = Number.parseInt(match[1], 10);
-    if (Number.isFinite(num) && num >= idSeq) {
-      idSeq = num + 1;
-    }
-  }
-}
-
-function isValidSplitNode(node: unknown): node is SplitNode {
-  if (!node || typeof node !== "object") return false;
-  const candidate = node as Record<string, unknown>;
-  if (candidate.type === "leaf") {
-    return typeof candidate.paneId === "string" && candidate.paneId.length > 0;
-  }
-  if (candidate.type === "split") {
-    return (
-      typeof candidate.id === "string" &&
-      candidate.id.length > 0 &&
-      (candidate.direction === "horizontal" ||
-        candidate.direction === "vertical") &&
-      isValidSplitNode(candidate.first) &&
-      isValidSplitNode(candidate.second)
-    );
-  }
-  return false;
-}
-
-function bumpIdSeqFromNode(node: SplitNode): void {
-  if (node.type === "leaf") {
-    bumpIdSeqFromId(node.paneId);
-    return;
-  }
-  bumpIdSeqFromId(node.id);
-  bumpIdSeqFromNode(node.first);
-  bumpIdSeqFromNode(node.second);
-}
-
-const FLOATING_PIN_OPTIONS: {
-  id: FloatingPinPosition;
-  label: string;
-}[] = [
-  { id: "top-left", label: "Pin top-left" },
-  { id: "top-right", label: "Pin top-right" },
-  { id: "center", label: "Pin center" },
-  { id: "bottom-left", label: "Pin bottom-left" },
-  { id: "bottom-right", label: "Pin bottom-right" },
-];
-
-function clampFloatingSize(size: { w: number; h: number }): {
-  w: number;
-  h: number;
-} {
-  return {
-    w: Math.min(96, Math.max(28, Math.round(size.w))),
-    h: Math.min(94, Math.max(24, Math.round(size.h))),
-  };
-}
-
-function getDefaultFloatingSize(pin: FloatingPinPosition): {
-  w: number;
-  h: number;
-} {
-  return pin === "center" ? { w: 76, h: 72 } : { w: 46, h: 44 };
-}
-
-function parseSavedSessions(
-  raw: string
-): { sessions: TerminalSession[]; activeSessionId: string } | null {
-  try {
-    const parsed = JSON.parse(raw) as {
-      sessions?: unknown;
-      activeSessionId?: unknown;
-    };
-    if (!parsed || !Array.isArray(parsed.sessions) || parsed.sessions.length === 0) {
-      return null;
-    }
-
-    const validSessions: TerminalSession[] = [];
-    for (const item of parsed.sessions) {
-      if (!item || typeof item !== "object") return null;
-      const s = item as Partial<TerminalSession>;
-      if (
-        typeof s.id !== "string" ||
-        !s.id ||
-        typeof s.name !== "string" ||
-        !s.name.trim() ||
-        !Array.isArray(s.tabs) ||
-        s.tabs.length === 0
-      ) {
-        return null;
-      }
-
-      const validTabs: TerminalTab[] = [];
-      for (const tabItem of s.tabs) {
-        if (!tabItem || typeof tabItem !== "object") continue;
-        const t = tabItem as Partial<TerminalTab>;
-        if (
-          typeof t.id !== "string" ||
-          !t.id ||
-          typeof t.title !== "string" ||
-          !isValidSplitNode(t.root)
-        ) {
-          continue;
-        }
-        const leafIds = collectLeafIds(t.root);
-        if (leafIds.length === 0) continue;
-        const activePaneId =
-          typeof t.activePaneId === "string" && leafIds.includes(t.activePaneId)
-            ? t.activePaneId
-            : leafIds[0];
-        bumpIdSeqFromId(t.id);
-        bumpIdSeqFromNode(t.root);
-        validTabs.push({
-          id: t.id,
-          title: t.title,
-          root: t.root,
-          activePaneId,
-        });
-      }
-
-      if (validTabs.length === 0) return null;
-
-      bumpIdSeqFromId(s.id);
-      const activeTabId =
-        typeof s.activeTabId === "string" &&
-        validTabs.some((t) => t.id === s.activeTabId)
-          ? s.activeTabId
-          : validTabs[0].id;
-
-      let paneCwds: Record<string, string> | undefined;
-      if (s.paneCwds && typeof s.paneCwds === "object" && !Array.isArray(s.paneCwds)) {
-        const filtered: Record<string, string> = {};
-        for (const [k, v] of Object.entries(s.paneCwds as Record<string, unknown>)) {
-          if (
-            typeof k === "string" &&
-            k.length > 0 &&
-            typeof v === "string" &&
-            v.trim().length > 0
-          ) {
-            filtered[k] = v;
-          }
-        }
-        if (Object.keys(filtered).length > 0) {
-          paneCwds = filtered;
-        }
-      }
-
-      validSessions.push({
-        id: s.id,
-        name: s.name.trim(),
-        tabs: validTabs,
-        activeTabId,
-        floatingPaneId: null,
-        floatingVisible: false,
-        createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
-        ...(paneCwds ? { paneCwds } : {}),
-      });
-    }
-
-    if (validSessions.length === 0) return null;
-
-    const activeSessionId =
-      typeof parsed.activeSessionId === "string" &&
-      validSessions.some((s) => s.id === parsed.activeSessionId)
-        ? parsed.activeSessionId
-        : validSessions[0].id;
-
-    return { sessions: validSessions, activeSessionId };
-  } catch {
-    return null;
-  }
-}
-
-function collectLeafIds(node: SplitNode): string[] {
-  if (node.type === "leaf") return [node.paneId];
-  return [...collectLeafIds(node.first), ...collectLeafIds(node.second)];
-}
-
-function splitLeaf(
-  node: SplitNode,
-  targetPaneId: string,
-  newPaneId: string,
-  direction: SplitDirection
-): SplitNode {
-  if (node.type === "leaf") {
-    if (node.paneId !== targetPaneId) return node;
-    return {
-      type: "split",
-      id: nextId("split"),
-      direction,
-      first: node,
-      second: { type: "leaf", paneId: newPaneId },
-    };
-  }
-  const nextFirst = splitLeaf(node.first, targetPaneId, newPaneId, direction);
-  if (nextFirst !== node.first) {
-    return { ...node, first: nextFirst };
-  }
-  const nextSecond = splitLeaf(node.second, targetPaneId, newPaneId, direction);
-  if (nextSecond !== node.second) {
-    return { ...node, second: nextSecond };
-  }
-  return node;
-}
-
-function removeLeaf(node: SplitNode, targetPaneId: string): SplitNode | null {
-  if (node.type === "leaf") {
-    return node.paneId === targetPaneId ? null : node;
-  }
-  const nextFirst = removeLeaf(node.first, targetPaneId);
-  if (nextFirst === null) return node.second;
-  if (nextFirst !== node.first) return { ...node, first: nextFirst };
-
-  const nextSecond = removeLeaf(node.second, targetPaneId);
-  if (nextSecond === null) return node.first;
-  if (nextSecond !== node.second) return { ...node, second: nextSecond };
-
-  return node;
-}
-
-function createTab(indexLabel: number): TerminalTab {
-  const paneId = nextId("pane");
-  return {
-    id: nextId("tab"),
-    title: `Shell ${indexLabel}`,
-    root: { type: "leaf", paneId },
-    activePaneId: paneId,
-  };
-}
-
-function createSession(name: string): TerminalSession {
-  const firstTab = createTab(1);
-  return {
-    id: nextId("session"),
-    name,
-    tabs: [firstTab],
-    activeTabId: firstTab.id,
-    floatingPaneId: null,
-    floatingVisible: false,
-    createdAt: Date.now(),
-  };
-}
 
 export const App: React.FC = () => {
   const initialSession = useMemo(() => createSession("main"), []);
@@ -361,6 +137,9 @@ export const App: React.FC = () => {
   const [toolInstallState, setToolInstallState] =
     useState<ToolInstallProgressPayload | null>(null);
   const [installBannerDismissed, setInstallBannerDismissed] = useState(false);
+  const [appUpdateState, setAppUpdateState] =
+    useState<AppUpdateState | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [aiBarOpen, setAiBarOpen] = useState(false);
   const [aiInitialPrompt, setAiInitialPrompt] = useState<string | undefined>(
     undefined
@@ -387,6 +166,7 @@ export const App: React.FC = () => {
 
   const saveTimerRef = useRef<number | null>(null);
   const configSaveDebounceRef = useRef<number | null>(null);
+  const autoUpdateTimerRef = useRef<number | null>(null);
   const sessionsHydratedRef = useRef(false);
   const sessionsSaveTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -473,11 +253,27 @@ export const App: React.FC = () => {
         setShowOnboarding(true);
       }
       document.documentElement.classList.add("app-ready");
+      if (loaded.auto_update && isTauriRuntime()) {
+        if (autoUpdateTimerRef.current) {
+          window.clearTimeout(autoUpdateTimerRef.current);
+        }
+        autoUpdateTimerRef.current = window.setTimeout(() => {
+          void checkAppUpdate()
+            .then((res) => {
+              setAppUpdateState(res);
+              if (res.update_available && res.can_self_update) {
+                void installAppUpdate().catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }, 4000);
+      }
     });
     void loadHistory().then((items) => {
       setDiskHistory(items);
     });
     let unlistenToolProgress: (() => void) | undefined;
+    let unlistenUpdateProgress: (() => void) | undefined;
     let toolEffectDisposed = false;
     void getToolInstallState()
       .then((state) => {
@@ -497,6 +293,29 @@ export const App: React.FC = () => {
         unlisten();
       } else {
         unlistenToolProgress = unlisten;
+      }
+    });
+    void getAppUpdateState()
+      .then((state) => {
+        if (!toolEffectDisposed) {
+          setAppUpdateState(state);
+        }
+      })
+      .catch(() => {});
+    void onAppUpdateProgress((payload) => {
+      if (toolEffectDisposed) return;
+      setAppUpdateState(payload);
+      if (
+        payload.phase === "downloading" ||
+        payload.phase === "ready_to_restart"
+      ) {
+        setUpdateBannerDismissed(false);
+      }
+    }).then((unlisten) => {
+      if (toolEffectDisposed) {
+        unlisten();
+      } else {
+        unlistenUpdateProgress = unlisten;
       }
     });
     void Promise.all([getHomeDir(), loadSessionsJson()])
@@ -533,6 +352,10 @@ export const App: React.FC = () => {
     return () => {
       toolEffectDisposed = true;
       unlistenToolProgress?.();
+      unlistenUpdateProgress?.();
+      if (autoUpdateTimerRef.current) {
+        window.clearTimeout(autoUpdateTimerRef.current);
+      }
     };
   }, []);
 
@@ -598,11 +421,16 @@ export const App: React.FC = () => {
     if (config.accent_override) {
       root.style.setProperty("--color-accent", config.accent_override);
       root.style.setProperty(
+        "--color-accent-contrast",
+        computeAccentContrast(config.accent_override)
+      );
+      root.style.setProperty(
         "--color-accent-soft",
         `${config.accent_override}29`
       );
     } else {
       root.style.removeProperty("--color-accent");
+      root.style.removeProperty("--color-accent-contrast");
       root.style.removeProperty("--color-accent-soft");
     }
   }, [
@@ -729,30 +557,161 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleUpdateConfig = useCallback((patch: Partial<AppConfig>) => {
-    setConfig((prev) => {
-      const next = { ...prev, ...patch };
-      if (configSaveDebounceRef.current) {
-        window.clearTimeout(configSaveDebounceRef.current);
-      }
-      configSaveDebounceRef.current = window.setTimeout(() => {
-        void saveConfig(next)
-          .then(() => {
-            setSaveStatus("saved");
-            if (saveTimerRef.current) {
-              window.clearTimeout(saveTimerRef.current);
-            }
-            saveTimerRef.current = window.setTimeout(() => {
-              setSaveStatus("idle");
-            }, 1800);
-          })
-          .catch(() => {
-            setSaveStatus("error");
-          });
-      }, 180);
-      return next;
-    });
+  const handleInstallAppUpdate = useCallback(() => {
+    setUpdateBannerDismissed(false);
+    setAppUpdateState((prev) => ({
+      current_version: prev?.current_version ?? __APP_VERSION__,
+      latest_version: prev?.latest_version ?? null,
+      update_available: prev?.update_available ?? true,
+      applied_version: prev?.applied_version ?? null,
+      release_url: prev?.release_url ?? null,
+      release_notes: prev?.release_notes ?? null,
+      asset_name: prev?.asset_name ?? null,
+      asset_size: prev?.asset_size ?? 0,
+      phase: "downloading",
+      bytes_done: 0,
+      speed_bps: 0,
+      percent: 0,
+      can_self_update: prev?.can_self_update ?? true,
+      message: "Preparing Reonucleus update…",
+    }));
+    void installAppUpdate()
+      .then((returned) => {
+        setAppUpdateState((prev) => {
+          if (
+            prev &&
+            returned.phase === "downloading" &&
+            returned.bytes_done === 0 &&
+            (prev.phase === "verifying" ||
+              prev.phase === "ready_to_restart" ||
+              prev.phase === "error" ||
+              (prev.phase === "downloading" && prev.bytes_done > 0))
+          ) {
+            return prev;
+          }
+          return returned;
+        });
+      })
+      .catch((err) => {
+        setAppUpdateState((prev) => ({
+          current_version: prev?.current_version ?? __APP_VERSION__,
+          latest_version: prev?.latest_version ?? null,
+          update_available: prev?.update_available ?? false,
+          applied_version: prev?.applied_version ?? null,
+          release_url: prev?.release_url ?? null,
+          release_notes: prev?.release_notes ?? null,
+          asset_name: prev?.asset_name ?? null,
+          asset_size: prev?.asset_size ?? 0,
+          phase: "error",
+          bytes_done: 0,
+          speed_bps: 0,
+          percent: null,
+          can_self_update: prev?.can_self_update ?? false,
+          message:
+            err instanceof Error ? err.message : "Failed to start app update",
+        }));
+      });
   }, []);
+
+  const handleCheckAppUpdate = useCallback(
+    (autoInstallIfAvailable = false) => {
+      void checkAppUpdate()
+        .then((res) => {
+          setAppUpdateState((prev) => {
+            if (
+              prev &&
+              (prev.phase === "downloading" || prev.phase === "verifying") &&
+              res.phase !== "downloading" &&
+              res.phase !== "verifying"
+            ) {
+              return prev;
+            }
+            return res;
+          });
+          if (
+            autoInstallIfAvailable &&
+            res.update_available &&
+            res.can_self_update
+          ) {
+            handleInstallAppUpdate();
+          }
+        })
+        .catch((err) => {
+          if (!autoInstallIfAvailable) {
+            setAppUpdateState((prev) => ({
+              current_version: prev?.current_version ?? __APP_VERSION__,
+              latest_version: prev?.latest_version ?? null,
+              update_available: false,
+              applied_version: prev?.applied_version ?? null,
+              release_url: prev?.release_url ?? null,
+              release_notes: prev?.release_notes ?? null,
+              asset_name: prev?.asset_name ?? null,
+              asset_size: prev?.asset_size ?? 0,
+              phase: "error",
+              bytes_done: 0,
+              speed_bps: 0,
+              percent: null,
+              can_self_update: prev?.can_self_update ?? false,
+              message:
+                err instanceof Error ? err.message : "Update check failed",
+            }));
+          }
+        });
+    },
+    [handleInstallAppUpdate]
+  );
+
+  const handleRelaunchApp = useCallback(() => {
+    void saveSessionsJson(
+      JSON.stringify({ sessions, activeSessionId })
+    ).finally(() => {
+      void relaunchApp().catch((err) => {
+        setAppUpdateState((prev) =>
+          prev
+            ? {
+                ...prev,
+                phase: "error",
+                message:
+                  err instanceof Error
+                    ? err.message
+                    : "Failed to relaunch Reonucleus",
+              }
+            : prev
+        );
+      });
+    });
+  }, [sessions, activeSessionId]);
+
+  const handleUpdateConfig = useCallback(
+    (patch: Partial<AppConfig>) => {
+      setConfig((prev) => {
+        const next = { ...prev, ...patch };
+        if (patch.auto_update === true && !prev.auto_update && isTauriRuntime()) {
+          window.setTimeout(() => handleCheckAppUpdate(true), 50);
+        }
+        if (configSaveDebounceRef.current) {
+          window.clearTimeout(configSaveDebounceRef.current);
+        }
+        configSaveDebounceRef.current = window.setTimeout(() => {
+          void saveConfig(next)
+            .then(() => {
+              setSaveStatus("saved");
+              if (saveTimerRef.current) {
+                window.clearTimeout(saveTimerRef.current);
+              }
+              saveTimerRef.current = window.setTimeout(() => {
+                setSaveStatus("idle");
+              }, 1800);
+            })
+            .catch(() => {
+              setSaveStatus("error");
+            });
+        }, 180);
+        return next;
+      });
+    },
+    [handleCheckAppUpdate]
+  );
 
   const handleStartBackgroundInstall = useCallback(
     (toolIds: string[]) => {
@@ -2289,59 +2248,26 @@ export const App: React.FC = () => {
             </span>
           </div>
         )}
-        {!showOnboarding &&
-          toolInstallState &&
-          (toolInstallState.active ||
-            (toolInstallState.total > 0 && !installBannerDismissed)) && (
-            <div className="tool-install-pill" role="status" aria-live="polite">
-              {toolInstallState.active ? (
-                (() => {
-                  const stepPct =
-                    typeof toolInstallState.percent === "number" &&
-                    Number.isFinite(toolInstallState.percent)
-                      ? Math.max(0, Math.min(100, toolInstallState.percent))
-                      : null;
-                  const ratio =
-                    stepPct !== null
-                      ? stepPct / 100
-                      : toolInstallState.total > 0
-                        ? Math.min(
-                            0.99,
-                            (toolInstallState.completed + 0.12) /
-                              toolInstallState.total
-                          )
-                        : 0;
-                  const pctNum = Math.round(ratio * 100);
-                  const speedText =
-                    (toolInstallState.speed_bps ?? 0) > 0
-                      ? ` · ${formatBytesCompact(toolInstallState.speed_bps ?? 0)}/s`
-                      : "";
-                  return (
-                    <>
-                      <span className="tool-install-pill-meter" aria-hidden="true">
-                        [{renderTuiBlockBar(ratio, 8)}] {pctNum}%
-                      </span>
-                      <span className="tool-install-pill-text">
-                        {(toolInstallState.step ||
-                          `Installing ${toolInstallState.current_name ?? "tools"}…`) +
-                          speedText}
-                      </span>
-                      <button
-                        type="button"
-                        className="tool-install-pill-link"
-                        onClick={() => setShowOnboarding(true)}
-                      >
-                        TUI ↗
-                      </button>
-                    </>
-                  );
-                })()
-              ) : (() => {
-                const failedCount = toolInstallState.results.filter(
-                  (r) => !r.success
-                ).length;
-                if (failedCount === 0) {
-                  return (
+        {(() => {
+          const showToolPill =
+            !showOnboarding &&
+            toolInstallState !== null &&
+            (toolInstallState.active ||
+              (toolInstallState.total > 0 && !installBannerDismissed));
+          const showUpdatePill =
+            activeModal !== "settings" &&
+            !updateBannerDismissed &&
+            appUpdateState !== null &&
+            (appUpdateState.phase === "downloading" ||
+              appUpdateState.phase === "verifying" ||
+              appUpdateState.phase === "ready_to_restart");
+          if (!showToolPill && !showUpdatePill) return null;
+
+          return (
+            <div className="status-pill-stack">
+              {showUpdatePill && appUpdateState && (
+                <div className="tool-install-pill" role="status" aria-live="polite">
+                  {appUpdateState.phase === "ready_to_restart" ? (
                     <>
                       <Check
                         size={14}
@@ -2349,86 +2275,205 @@ export const App: React.FC = () => {
                         aria-hidden="true"
                       />
                       <span className="tool-install-pill-text">
-                        Tools ready ({toolInstallState.results.length} installed)
+                        Reonucleus v{appUpdateState.applied_version ?? appUpdateState.latest_version} ready
                       </span>
                       <button
                         type="button"
+                        className="tool-install-pill-link"
+                        title="Closes active shell sessions and relaunches Reonucleus"
+                        onClick={handleRelaunchApp}
+                      >
+                        Restart
+                      </button>
+                      <button
+                        type="button"
                         className="tool-install-pill-close"
-                        aria-label="Dismiss tool setup status"
-                        onClick={() => setInstallBannerDismissed(true)}
+                        aria-label="Dismiss update notification"
+                        onClick={() => setUpdateBannerDismissed(true)}
                       >
                         <X size={15} aria-hidden="true" />
                       </button>
                     </>
-                  );
-                }
-                return (
-                  <>
-                    <AlertTriangle
-                      size={14}
-                      className="tool-install-pill-icon is-warn"
-                      aria-hidden="true"
-                    />
-                    <span className="tool-install-pill-text">
-                      {`${failedCount} tool setup issue${failedCount > 1 ? "s" : ""}`}
-                    </span>
-                    <button
-                      type="button"
-                      className="tool-install-pill-link"
-                      onClick={() => setShowOnboarding(true)}
-                    >
-                      Details
-                    </button>
-                    <button
-                      type="button"
-                      className="tool-install-pill-close"
-                      aria-label="Dismiss tool setup status"
-                      onClick={() => setInstallBannerDismissed(true)}
-                    >
-                      <X size={15} aria-hidden="true" />
-                    </button>
-                  </>
-                );
-              })()}
+                  ) : (
+                    <>
+                      <span className="tool-install-pill-meter" aria-hidden="true">
+                        [
+                        {renderTuiBlockBar(
+                          appUpdateState.phase === "verifying"
+                            ? 1
+                            : Math.max(0, Math.min(1, (appUpdateState.percent ?? 8) / 100)),
+                          8
+                        )}
+                        ] {Math.round(appUpdateState.percent ?? 0)}%
+                      </span>
+                      <span className="tool-install-pill-text">
+                        {appUpdateState.phase === "verifying"
+                          ? "Verifying update…"
+                          : `Updating to v${appUpdateState.latest_version ?? ""}…`}
+                      </span>
+                      <button
+                        type="button"
+                        className="tool-install-pill-link"
+                        onClick={() => {
+                          setSettingsInitialSection("about");
+                          setActiveModal("settings");
+                        }}
+                      >
+                        Details
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {showToolPill && toolInstallState && (
+                <div className="tool-install-pill" role="status" aria-live="polite">
+                  {toolInstallState.active ? (
+                    (() => {
+                      const stepPct =
+                        typeof toolInstallState.percent === "number" &&
+                        Number.isFinite(toolInstallState.percent)
+                          ? Math.max(0, Math.min(100, toolInstallState.percent))
+                          : null;
+                      const ratio =
+                        stepPct !== null
+                          ? stepPct / 100
+                          : toolInstallState.total > 0
+                            ? Math.min(
+                                0.99,
+                                (toolInstallState.completed + 0.12) /
+                                  toolInstallState.total
+                              )
+                            : 0;
+                      const pctNum = Math.round(ratio * 100);
+                      const speedText =
+                        (toolInstallState.speed_bps ?? 0) > 0
+                          ? ` · ${formatBytesCompact(toolInstallState.speed_bps ?? 0)}/s`
+                          : "";
+                      return (
+                        <>
+                          <span className="tool-install-pill-meter" aria-hidden="true">
+                            [{renderTuiBlockBar(ratio, 8)}] {pctNum}%
+                          </span>
+                          <span className="tool-install-pill-text">
+                            {(toolInstallState.step ||
+                              `Installing ${toolInstallState.current_name ?? "tools"}…`) +
+                              speedText}
+                          </span>
+                          <button
+                            type="button"
+                            className="tool-install-pill-link"
+                            onClick={() => setShowOnboarding(true)}
+                          >
+                            TUI ↗
+                          </button>
+                        </>
+                      );
+                    })()
+                  ) : (() => {
+                    const failedCount = toolInstallState.results.filter(
+                      (r) => !r.success
+                    ).length;
+                    if (failedCount === 0) {
+                      return (
+                        <>
+                          <Check
+                            size={14}
+                            className="tool-install-pill-icon is-success"
+                            aria-hidden="true"
+                          />
+                          <span className="tool-install-pill-text">
+                            Tools ready ({toolInstallState.results.length} installed)
+                          </span>
+                          <button
+                            type="button"
+                            className="tool-install-pill-close"
+                            aria-label="Dismiss tool setup status"
+                            onClick={() => setInstallBannerDismissed(true)}
+                          >
+                            <X size={15} aria-hidden="true" />
+                          </button>
+                        </>
+                      );
+                    }
+                    return (
+                      <>
+                        <AlertTriangle
+                          size={14}
+                          className="tool-install-pill-icon is-warn"
+                          aria-hidden="true"
+                        />
+                        <span className="tool-install-pill-text">
+                          {`${failedCount} tool setup issue${failedCount > 1 ? "s" : ""}`}
+                        </span>
+                        <button
+                          type="button"
+                          className="tool-install-pill-link"
+                          onClick={() => setShowOnboarding(true)}
+                        >
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          className="tool-install-pill-close"
+                          aria-label="Dismiss tool setup status"
+                          onClick={() => setInstallBannerDismissed(true)}
+                        >
+                          <X size={15} aria-hidden="true" />
+                        </button>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
-          )}
+          );
+        })()}
       </main>
 
       {activeModal === "settings" && (
-        <SettingsModal
-          config={config}
-          saveStatus={saveStatus}
-          initialSection={settingsInitialSection}
-          onUpdateConfig={handleUpdateConfig}
-          onOpenOnboarding={() => {
-            setActiveModal("none");
-            setShowOnboarding(true);
-          }}
-          onClose={() => {
-            setActiveModal("none");
-            focusActiveTerminal();
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <SettingsModal
+            config={config}
+            saveStatus={saveStatus}
+            initialSection={settingsInitialSection}
+            updateState={appUpdateState}
+            onUpdateConfig={handleUpdateConfig}
+            onCheckUpdate={() => handleCheckAppUpdate(false)}
+            onInstallUpdate={handleInstallAppUpdate}
+            onRelaunchApp={handleRelaunchApp}
+            onOpenOnboarding={() => {
+              setActiveModal("none");
+              setShowOnboarding(true);
+            }}
+            onClose={() => {
+              setActiveModal("none");
+              focusActiveTerminal();
+            }}
+          />
+        </React.Suspense>
       )}
 
       {showOnboarding && (
-        <OnboardingModal
-          installState={toolInstallState}
-          onStartBackgroundInstall={handleStartBackgroundInstall}
-          onCancelInstall={handleCancelBackgroundInstall}
-          onMarkSeen={() => {
-            if (!config.onboarding_completed) {
-              handleUpdateConfig({ onboarding_completed: true });
-            }
-          }}
-          onComplete={() => {
-            setShowOnboarding(false);
-            if (!config.onboarding_completed) {
-              handleUpdateConfig({ onboarding_completed: true });
-            }
-            focusActiveTerminal();
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <OnboardingModal
+            installState={toolInstallState}
+            onStartBackgroundInstall={handleStartBackgroundInstall}
+            onCancelInstall={handleCancelBackgroundInstall}
+            onMarkSeen={() => {
+              if (!config.onboarding_completed) {
+                handleUpdateConfig({ onboarding_completed: true });
+              }
+            }}
+            onComplete={() => {
+              setShowOnboarding(false);
+              if (!config.onboarding_completed) {
+                handleUpdateConfig({ onboarding_completed: true });
+              }
+              focusActiveTerminal();
+            }}
+          />
+        </React.Suspense>
       )}
 
       {activeModal === "files" && (

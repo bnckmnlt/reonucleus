@@ -79,6 +79,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   onboarding_completed: false,
   shortcuts: {},
   tui_mouse_selection: true,
+  auto_update: false,
 };
 
 export const THEME_PRESETS: Record<ThemePresetId, ThemePresetMeta> = {

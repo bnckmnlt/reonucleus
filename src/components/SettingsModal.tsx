@@ -2,16 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
+  Download,
   Info,
   Keyboard,
   type LucideIcon,
   Palette,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   Type,
   X,
 } from "lucide-react";
 import { listShells } from "../tauriBridge";
+import { formatBytesCompact } from "../treeUtils";
 import {
   formatKeyEvent,
   getShortcut,
@@ -22,6 +25,7 @@ import { Select } from "./Select";
 import type {
   AiBackendId,
   AppConfig,
+  AppUpdateState,
   CursorStyle,
   SettingsSection,
   ShellOption,
@@ -31,7 +35,11 @@ interface SettingsModalProps {
   config: AppConfig;
   saveStatus: "idle" | "saved" | "error";
   initialSection?: SettingsSection;
+  updateState?: AppUpdateState | null;
   onUpdateConfig: (patch: Partial<AppConfig>) => void;
+  onCheckUpdate?: () => void;
+  onInstallUpdate?: () => void;
+  onRelaunchApp?: () => void;
   onOpenOnboarding?: () => void;
   onClose: () => void;
 }
@@ -130,7 +138,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   config,
   saveStatus,
   initialSection = "appearance",
+  updateState,
   onUpdateConfig,
+  onCheckUpdate,
+  onInstallUpdate,
+  onRelaunchApp,
   onOpenOnboarding,
   onClose,
 }) => {
@@ -990,69 +1002,240 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {section === "about" && (
-              <div className="setting-group">
-                <h3 className="setting-group-label">Application details</h3>
-                <div className="setting-card">
-                  <div className="setting-row">
-                    <div className="setting-row-copy">
-                      <div className="setting-row-title">Reonucleus</div>
-                      <p className="setting-row-subtitle">
-                        Native Rust + Tauri 2 terminal with splits, floating
-                        scratchpad, and AI
-                      </p>
+              <>
+                <div className="setting-group">
+                  <h3 className="setting-group-label">Software updates</h3>
+                  <div className="setting-card">
+                    <div className="setting-row">
+                      {(() => {
+                        const phase = updateState?.phase ?? "idle";
+                        const pct =
+                          typeof updateState?.percent === "number" &&
+                          Number.isFinite(updateState.percent)
+                            ? Math.max(0, Math.min(100, updateState.percent))
+                            : null;
+                        const speedText =
+                          (updateState?.speed_bps ?? 0) > 0
+                            ? ` · ${formatBytesCompact(updateState?.speed_bps ?? 0)}/s`
+                            : "";
+
+                        let title = `Version v${__APP_VERSION__}`;
+                        if (phase === "checking") {
+                          title = "Checking for updates…";
+                        } else if (phase === "up_to_date") {
+                          title = "Reonucleus is up to date";
+                        } else if (phase === "available") {
+                          title = `Update available: v${updateState?.latest_version ?? ""}`;
+                        } else if (phase === "downloading") {
+                          title = `Downloading v${updateState?.latest_version ?? ""}…`;
+                        } else if (phase === "verifying") {
+                          title = `Verifying SHA-256 & installing v${updateState?.latest_version ?? ""}…`;
+                        } else if (phase === "ready_to_restart") {
+                          title = `Updated to v${updateState?.applied_version ?? updateState?.latest_version ?? ""}`;
+                        } else if (phase === "error") {
+                          title = "Update check failed";
+                        }
+
+                        return (
+                          <>
+                            <div className="setting-row-copy">
+                              <div className="setting-row-title">{title}</div>
+                              {phase === "error" ? (
+                                <p className="tool-error-note" role="alert">
+                                  <AlertTriangle size={12} aria-hidden="true" />
+                                  <span>
+                                    {updateState?.message || "Unable to complete update"}
+                                  </span>
+                                </p>
+                              ) : phase === "downloading" || phase === "verifying" ? (
+                                <div className="update-progress-wrap">
+                                  <p className="setting-row-subtitle">
+                                    {phase === "verifying"
+                                      ? "Verifying SHA-256 digest & swapping binary…"
+                                      : updateState && updateState.asset_size > 0
+                                        ? `${Math.round(pct ?? 0)}% · ${formatBytesCompact(updateState.bytes_done)} / ${formatBytesCompact(updateState.asset_size)}${speedText}`
+                                        : updateState?.message || "Downloading release…"}
+                                  </p>
+                                  <div
+                                    className="tui-rail-track"
+                                    role="progressbar"
+                                    aria-valuemin={0}
+                                    aria-valuemax={100}
+                                    aria-valuenow={Math.round(pct ?? 0)}
+                                    aria-label="App update download progress"
+                                  >
+                                    <div
+                                      className="tui-rail-fill"
+                                      style={{
+                                        transform: `scaleX(${Math.max(0.04, (pct ?? 8) / 100)})`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="setting-row-subtitle">
+                                  {phase === "available" && updateState?.can_self_update
+                                    ? `${
+                                        updateState.asset_size > 0
+                                          ? `${formatBytesCompact(updateState.asset_size)} · `
+                                          : ""
+                                      }SHA-256 verified portable binary from GitHub Releases`
+                                    : phase === "ready_to_restart"
+                                      ? "Installed on disk — active on next launch, or restart now (closes open shells)"
+                                      : updateState?.message ||
+                                        "Check GitHub Releases for the latest Linux & Windows build"}
+                                </p>
+                              )}
+                            </div>
+                            <div className="update-actions">
+                              {phase === "ready_to_restart" && onRelaunchApp ? (
+                                <button
+                                  type="button"
+                                  className="onboarding-primary-btn"
+                                  onClick={onRelaunchApp}
+                                >
+                                  <RotateCcw size={14} aria-hidden="true" />
+                                  <span>Restart to Apply</span>
+                                </button>
+                              ) : phase === "available" &&
+                                updateState?.can_self_update &&
+                                onInstallUpdate ? (
+                                <button
+                                  type="button"
+                                  className="onboarding-primary-btn"
+                                  onClick={onInstallUpdate}
+                                >
+                                  <Download size={14} aria-hidden="true" />
+                                  <span>Update Now</span>
+                                </button>
+                              ) : phase === "downloading" || phase === "verifying" ? (
+                                <button
+                                  type="button"
+                                  className="onboarding-primary-btn"
+                                  disabled
+                                >
+                                  <Download size={14} aria-hidden="true" />
+                                  <span>Updating…</span>
+                                </button>
+                              ) : (
+                                onCheckUpdate && (
+                                  <button
+                                    type="button"
+                                    className="onboarding-skip-btn"
+                                    disabled={phase === "checking"}
+                                    onClick={onCheckUpdate}
+                                  >
+                                    <RefreshCw size={14} aria-hidden="true" />
+                                    <span>
+                                      {phase === "checking"
+                                        ? "Checking…"
+                                        : phase === "error"
+                                          ? "Retry"
+                                          : phase === "up_to_date"
+                                            ? "Check Again"
+                                            : "Check for Updates"}
+                                    </span>
+                                  </button>
+                                )
+                              )}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </div>
-                    <span className="version-pill">v{__APP_VERSION__}</span>
-                  </div>
-                  {onOpenOnboarding && (
+
                     <div className="setting-row">
                       <div className="setting-row-copy">
-                        <div className="setting-row-title">CLI Tool Setup</div>
+                        <label
+                          htmlFor="auto-update-switch"
+                          className="setting-row-title"
+                        >
+                          Automatic updates
+                        </label>
                         <p className="setting-row-subtitle">
-                          Check or install Starship, Zoxide, fzf, Ollama, and Claude CLI
+                          Download and stage new releases in the background (applies on next launch without closing active shells)
                         </p>
                       </div>
                       <button
+                        id="auto-update-switch"
                         type="button"
-                        className="onboarding-skip-btn"
-                        onClick={onOpenOnboarding}
+                        role="switch"
+                        aria-checked={config.auto_update}
+                        className={`pill-switch${config.auto_update ? " is-on" : ""}`}
+                        onClick={() =>
+                          onUpdateConfig({ auto_update: !config.auto_update })
+                        }
                       >
-                        Run Tool Setup
+                        <span className="pill-switch-thumb" aria-hidden="true" />
                       </button>
                     </div>
-                  )}
-                  <div className="setting-row">
-                    <div className="setting-row-copy">
-                      <div className="setting-row-title">Terminal engine</div>
-                      <p className="setting-row-subtitle">
-                        portable-pty + @xterm/xterm 5.5 + FitAddon
-                      </p>
-                    </div>
-                    <span className="muted-meta">xterm-256color</span>
-                  </div>
-                  <div className="setting-row">
-                    <div className="setting-row-copy">
-                      <div className="setting-row-title">Configuration file</div>
-                      <p className="setting-row-subtitle">
-                        Auto-saved whenever you adjust a preference
-                      </p>
-                    </div>
-                    <code className="inline-code">
-                      ~/.config/warp-term/config.json
-                    </code>
-                  </div>
-                  <div className="setting-row">
-                    <div className="setting-row-copy">
-                      <div className="setting-row-title">
-                        GNOME default terminal
-                      </div>
-                      <p className="setting-row-subtitle">
-                        Bind system Ctrl+Alt+T shortcut from your shell
-                      </p>
-                    </div>
-                    <code className="inline-code">warp-term --set-default</code>
                   </div>
                 </div>
-              </div>
+
+                <div className="setting-group">
+                  <h3 className="setting-group-label">Application details</h3>
+                  <div className="setting-card">
+                    <div className="setting-row">
+                      <div className="setting-row-copy">
+                        <div className="setting-row-title">Reonucleus</div>
+                        <p className="setting-row-subtitle">
+                          Native Rust + Tauri 2 terminal with splits, floating
+                          scratchpad, and AI
+                        </p>
+                      </div>
+                      <span className="version-pill">v{__APP_VERSION__}</span>
+                    </div>
+                    {onOpenOnboarding && (
+                      <div className="setting-row">
+                        <div className="setting-row-copy">
+                          <div className="setting-row-title">CLI Tool Setup</div>
+                          <p className="setting-row-subtitle">
+                            Check or install Starship, Zoxide, fzf, Ollama, and Claude CLI
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="onboarding-skip-btn"
+                          onClick={onOpenOnboarding}
+                        >
+                          Run Tool Setup
+                        </button>
+                      </div>
+                    )}
+                    <div className="setting-row">
+                      <div className="setting-row-copy">
+                        <div className="setting-row-title">Terminal engine</div>
+                        <p className="setting-row-subtitle">
+                          portable-pty + @xterm/xterm 5.5 + FitAddon
+                        </p>
+                      </div>
+                      <span className="muted-meta">xterm-256color</span>
+                    </div>
+                    <div className="setting-row">
+                      <div className="setting-row-copy">
+                        <div className="setting-row-title">Configuration file</div>
+                        <p className="setting-row-subtitle">
+                          Auto-saved whenever you adjust a preference
+                        </p>
+                      </div>
+                      <code className="inline-code">
+                        ~/.config/warp-term/config.json
+                      </code>
+                    </div>
+                    <div className="setting-row">
+                      <div className="setting-row-copy">
+                        <div className="setting-row-title">
+                          GNOME default terminal
+                        </div>
+                        <p className="setting-row-subtitle">
+                          Bind system Ctrl+Alt+T shortcut from your shell
+                        </p>
+                      </div>
+                      <code className="inline-code">reonucleus --set-default</code>
+                    </div>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>

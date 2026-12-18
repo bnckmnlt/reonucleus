@@ -2,8 +2,10 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
 struct PtySession {
@@ -23,10 +25,69 @@ pub struct PtyManager {
 impl PtyManager {
     pub fn kill_all(&self) {
         if let Ok(mut map) = self.sessions.try_lock() {
-            for (_, mut s) in map.drain() {
-                let _ = s.child.kill();
+            for (_, s) in map.drain() {
+                terminate_pty_session(s, true);
             }
         }
+    }
+}
+
+fn terminate_pty_session(session: PtySession, wait_inline: bool) {
+    let PtySession {
+        master,
+        writer,
+        child,
+        pid,
+        ..
+    } = session;
+
+    #[cfg(unix)]
+    let pgid = master
+        .process_group_leader()
+        .filter(|&g| g > 0)
+        .or_else(|| pid.map(|p| p as i32));
+
+    // Drop master/writer first so foreground shells/TUIs observe PTY hangup promptly.
+    drop(master);
+    drop(writer);
+
+    let kill_tree_and_reap = move || {
+        #[cfg(unix)]
+        if let Some(g) = pgid {
+            use std::process::{Command, Stdio};
+            let _ = Command::new("kill")
+                .args(["-HUP", &format!("-{g}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+        #[cfg(windows)]
+        if let Some(p) = pid {
+            let mut cmd = std::process::Command::new("taskkill.exe");
+            cmd.args(["/PID", &p.to_string(), "/T", "/F"]);
+            let _ = crate::proc_util::run_with_timeout(
+                cmd,
+                Duration::from_millis(1200),
+                1024,
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = pid;
+
+        let mut child = child;
+        let _ = child.kill();
+        if wait_inline {
+            let _ = child.try_wait();
+        } else {
+            let _ = child.wait();
+        }
+    };
+
+    if wait_inline {
+        kill_tree_and_reap();
+    } else {
+        thread::spawn(kill_tree_and_reap);
     }
 }
 
@@ -164,40 +225,75 @@ pub fn pty_spawn(
 
     {
         let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        if let Some(mut old) = sessions.insert(id.clone(), session) {
-            let _ = old.child.kill();
+        if let Some(old) = sessions.insert(id.clone(), session) {
+            terminate_pty_session(old, false);
         }
     }
 
-    let thread_id = id.clone();
+    let (tx, rx) = sync_channel::<Vec<u8>>(64);
     thread::spawn(move || {
         let mut buf = [0u8; 32768];
-        let mut pending = Vec::new();
         loop {
             match reader.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let data = decode_utf8_chunk(&mut pending, &buf[..n]);
-                    if !data.is_empty() {
-                        if let Some(new_cwd) = extract_osc_cwd(&data) {
-                            if std::path::Path::new(&new_cwd).is_dir() {
-                                if let Ok(mut guard) = osc_cwd_clone.lock() {
-                                    *guard = Some(new_cwd);
-                                }
-                            }
-                        }
-                        let _ = app.emit(
-                            "pty-output",
-                            PtyOutputPayload {
-                                id: thread_id.clone(),
-                                data,
-                            },
-                        );
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
                     }
                 }
-                Err(_) => break,
             }
         }
+    });
+
+    let thread_id = id.clone();
+    thread::spawn(move || {
+        const MAX_BATCH_BYTES: usize = 65536;
+        const BURST_THRESHOLD: usize = 1024;
+        let mut pending = Vec::new();
+
+        while let Ok(first) = rx.recv() {
+            let mut batch = first;
+            while batch.len() < MAX_BATCH_BYTES {
+                match rx.try_recv() {
+                    Ok(next) => batch.extend_from_slice(&next),
+                    Err(_) => break,
+                }
+            }
+            if batch.len() >= BURST_THRESHOLD && batch.len() < MAX_BATCH_BYTES {
+                let window_end = Instant::now() + Duration::from_millis(3);
+                while batch.len() < MAX_BATCH_BYTES {
+                    let Some(rem) = window_end.checked_duration_since(Instant::now()) else {
+                        break;
+                    };
+                    if rem.is_zero() {
+                        break;
+                    }
+                    match rx.recv_timeout(rem) {
+                        Ok(next) => batch.extend_from_slice(&next),
+                        Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            }
+
+            let data = decode_utf8_chunk(&mut pending, &batch);
+            if !data.is_empty() {
+                if let Some(new_cwd) = extract_osc_cwd(&data) {
+                    if std::path::Path::new(&new_cwd).is_dir() {
+                        if let Ok(mut guard) = osc_cwd_clone.lock() {
+                            *guard = Some(new_cwd);
+                        }
+                    }
+                }
+                let _ = app.emit(
+                    "pty-output",
+                    PtyOutputPayload {
+                        id: thread_id.clone(),
+                        data,
+                    },
+                );
+            }
+        }
+
         if !pending.is_empty() {
             let data = String::from_utf8_lossy(&pending).into_owned();
             let _ = app.emit(
@@ -429,9 +525,10 @@ pub fn pty_restart(
 ) -> Result<(), String> {
     let saved_cwd = {
         let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        if let Some(mut old) = sessions.remove(&id) {
-            let _ = old.child.kill();
-            old.osc_cwd.lock().ok().and_then(|g| g.clone())
+        if let Some(old) = sessions.remove(&id) {
+            let cwd_copy = old.osc_cwd.lock().ok().and_then(|g| g.clone());
+            terminate_pty_session(old, false);
+            cwd_copy
         } else {
             None
         }
@@ -471,8 +568,8 @@ pub fn pty_resize(
 #[tauri::command]
 pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
     let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-    if let Some(mut session) = sessions.remove(&id) {
-        let _ = session.child.kill();
+    if let Some(session) = sessions.remove(&id) {
+        terminate_pty_session(session, false);
     }
     Ok(())
 }

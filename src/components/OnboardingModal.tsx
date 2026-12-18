@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { checkTools } from "../tauriBridge";
+import { formatBytesCompact, renderTuiBlockBar } from "../treeUtils";
 import type { ToolInstallProgressPayload, ToolStatus } from "../types";
 
 interface OnboardingModalProps {
@@ -21,21 +22,6 @@ interface OnboardingModalProps {
 }
 
 const BRAILLE_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-const TUI_BAR_CELLS = 22;
-
-export function formatBytesCompact(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  if (bytes >= 1024 * 1024 * 1024) {
-    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  }
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${(bytes / 1024).toFixed(0)} KB`;
-  }
-  return `${Math.round(bytes)} B`;
-}
 
 function formatClock(ms: number): string {
   const safe = Math.max(0, Math.floor(ms));
@@ -43,12 +29,6 @@ function formatClock(ms: number): string {
   const secs = Math.floor((safe % 60000) / 1000);
   const tenths = Math.floor((safe % 1000) / 100);
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${tenths}`;
-}
-
-export function renderTuiBlockBar(ratio: number, cells = TUI_BAR_CELLS): string {
-  const clamped = Math.max(0, Math.min(1, ratio));
-  const filled = Math.round(clamped * cells);
-  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, cells - filled))}`;
 }
 
 const TOOL_LABELS: Record<string, string> = {

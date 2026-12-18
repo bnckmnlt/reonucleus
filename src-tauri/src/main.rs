@@ -7,16 +7,17 @@ mod installer;
 mod proc_util;
 mod pty;
 mod tools;
+mod updater;
 
 use pty::PtyManager;
 
 fn print_help() {
     println!(
-        "WarpTerm\n\n\
+        "Reonucleus\n\n\
          USAGE:\n\
-         \twarp-term [OPTIONS]\n\n\
+         \treonucleus [OPTIONS]\n\n\
          OPTIONS:\n\
-         \t--set-default       Bind GNOME Ctrl+Alt+T shortcut to this WarpTerm binary\n\
+         \t--set-default       Bind GNOME Ctrl+Alt+T shortcut to this Reonucleus binary\n\
          \t--restore-default   Restore the default GNOME terminal shortcut\n\
          \t--help, -h          Show this help message"
     );
@@ -82,7 +83,7 @@ fn set_gnome_default() -> Result<(), String> {
 
     run_gsettings(&["set", MEDIA_SCHEMA, "terminal", "[]"])?;
     run_gsettings(&["set", MEDIA_SCHEMA, "custom-keybindings", &list_val])?;
-    run_gsettings(&["set", &custom_schema, "name", "WarpTerm"])?;
+    run_gsettings(&["set", &custom_schema, "name", "Reonucleus"])?;
     run_gsettings(&["set", &custom_schema, "command", exe_str])?;
     run_gsettings(&["set", &custom_schema, "binding", "<Control><Alt>t"])?;
     Ok(())
@@ -131,7 +132,7 @@ fn main() {
                     eprintln!("Error: {err}");
                     std::process::exit(1);
                 }
-                println!("Bound GNOME Ctrl+Alt+T to WarpTerm.");
+                println!("Bound GNOME Ctrl+Alt+T to Reonucleus.");
                 return;
             }
             "--restore-default" => {
@@ -151,6 +152,7 @@ fn main() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
     }
 
+    updater::init_startup_exe();
     std::thread::spawn(tools::cleanup_stale_clipboard_images);
 
     tauri::Builder::default()
@@ -180,6 +182,10 @@ fn main() {
             installer::install_tools,
             installer::get_tool_install_state,
             installer::cancel_tool_install,
+            updater::get_app_update_state,
+            updater::check_app_update,
+            updater::install_app_update,
+            updater::relaunch_app,
             tools::save_clipboard_image,
             tools::clipboard_write_text,
             tools::clipboard_read_text,

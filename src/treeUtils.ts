@@ -1,0 +1,309 @@
+import type {
+  FloatingPinPosition,
+  SplitDirection,
+  SplitNode,
+  TerminalSession,
+  TerminalTab,
+} from "./types";
+
+export const TUI_BAR_CELLS = 22;
+
+export function formatBytesCompact(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes >= 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  }
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(0)} KB`;
+  }
+  return `${Math.round(bytes)} B`;
+}
+
+export function renderTuiBlockBar(
+  ratio: number,
+  cells = TUI_BAR_CELLS
+): string {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const filled = Math.round(clamped * cells);
+  return `${"█".repeat(filled)}${"░".repeat(Math.max(0, cells - filled))}`;
+}
+
+export function computeAccentContrast(hex: string): string {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return "#ffffff";
+  const r = Number.parseInt(clean.slice(0, 2), 16) / 255;
+  const g = Number.parseInt(clean.slice(2, 4), 16) / 255;
+  const b = Number.parseInt(clean.slice(4, 6), 16) / 255;
+  const lin = (c: number) =>
+    c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  return lum > 0.34 ? "#0a0a0a" : "#ffffff";
+}
+
+let idSeq = 1;
+
+export function nextId(prefix: string): string {
+  idSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${idSeq}`;
+}
+
+function bumpIdSeqFromId(id: string): void {
+  const match = /-(\d+)$/.exec(id);
+  if (match) {
+    const num = Number.parseInt(match[1], 10);
+    if (Number.isFinite(num) && num >= idSeq) {
+      idSeq = num + 1;
+    }
+  }
+}
+
+function isValidSplitNode(node: unknown): node is SplitNode {
+  if (!node || typeof node !== "object") return false;
+  const candidate = node as Record<string, unknown>;
+  if (candidate.type === "leaf") {
+    return typeof candidate.paneId === "string" && candidate.paneId.length > 0;
+  }
+  if (candidate.type === "split") {
+    return (
+      typeof candidate.id === "string" &&
+      candidate.id.length > 0 &&
+      (candidate.direction === "horizontal" ||
+        candidate.direction === "vertical") &&
+      isValidSplitNode(candidate.first) &&
+      isValidSplitNode(candidate.second)
+    );
+  }
+  return false;
+}
+
+function bumpIdSeqFromNode(node: SplitNode): void {
+  if (node.type === "leaf") {
+    bumpIdSeqFromId(node.paneId);
+    return;
+  }
+  bumpIdSeqFromId(node.id);
+  bumpIdSeqFromNode(node.first);
+  bumpIdSeqFromNode(node.second);
+}
+
+export const FLOATING_PIN_OPTIONS: {
+  id: FloatingPinPosition;
+  label: string;
+}[] = [
+  { id: "top-left", label: "Pin top-left" },
+  { id: "top-right", label: "Pin top-right" },
+  { id: "center", label: "Pin center" },
+  { id: "bottom-left", label: "Pin bottom-left" },
+  { id: "bottom-right", label: "Pin bottom-right" },
+];
+
+export function clampFloatingSize(size: { w: number; h: number }): {
+  w: number;
+  h: number;
+} {
+  return {
+    w: Math.min(96, Math.max(28, Math.round(size.w))),
+    h: Math.min(94, Math.max(24, Math.round(size.h))),
+  };
+}
+
+export function getDefaultFloatingSize(pin: FloatingPinPosition): {
+  w: number;
+  h: number;
+} {
+  return pin === "center" ? { w: 76, h: 72 } : { w: 46, h: 44 };
+}
+
+export function collectLeafIds(node: SplitNode): string[] {
+  if (node.type === "leaf") return [node.paneId];
+  return [...collectLeafIds(node.first), ...collectLeafIds(node.second)];
+}
+
+export function parseSavedSessions(
+  raw: string
+): { sessions: TerminalSession[]; activeSessionId: string } | null {
+  try {
+    const parsed = JSON.parse(raw) as {
+      sessions?: unknown;
+      activeSessionId?: unknown;
+    };
+    if (
+      !parsed ||
+      !Array.isArray(parsed.sessions) ||
+      parsed.sessions.length === 0
+    ) {
+      return null;
+    }
+
+    const validSessions: TerminalSession[] = [];
+    for (const item of parsed.sessions) {
+      if (!item || typeof item !== "object") return null;
+      const s = item as Partial<TerminalSession>;
+      if (
+        typeof s.id !== "string" ||
+        !s.id ||
+        typeof s.name !== "string" ||
+        !s.name.trim() ||
+        !Array.isArray(s.tabs) ||
+        s.tabs.length === 0
+      ) {
+        return null;
+      }
+
+      const validTabs: TerminalTab[] = [];
+      for (const tabItem of s.tabs) {
+        if (!tabItem || typeof tabItem !== "object") continue;
+        const t = tabItem as Partial<TerminalTab>;
+        if (
+          typeof t.id !== "string" ||
+          !t.id ||
+          typeof t.title !== "string" ||
+          !isValidSplitNode(t.root)
+        ) {
+          continue;
+        }
+        const leafIds = collectLeafIds(t.root);
+        if (leafIds.length === 0) continue;
+        const activePaneId =
+          typeof t.activePaneId === "string" && leafIds.includes(t.activePaneId)
+            ? t.activePaneId
+            : leafIds[0];
+        bumpIdSeqFromId(t.id);
+        bumpIdSeqFromNode(t.root);
+        validTabs.push({
+          id: t.id,
+          title: t.title,
+          root: t.root,
+          activePaneId,
+        });
+      }
+
+      if (validTabs.length === 0) return null;
+
+      bumpIdSeqFromId(s.id);
+      const activeTabId =
+        typeof s.activeTabId === "string" &&
+        validTabs.some((t) => t.id === s.activeTabId)
+          ? s.activeTabId
+          : validTabs[0].id;
+
+      let paneCwds: Record<string, string> | undefined;
+      if (
+        s.paneCwds &&
+        typeof s.paneCwds === "object" &&
+        !Array.isArray(s.paneCwds)
+      ) {
+        const filtered: Record<string, string> = {};
+        for (const [k, v] of Object.entries(
+          s.paneCwds as Record<string, unknown>
+        )) {
+          if (
+            typeof k === "string" &&
+            k.length > 0 &&
+            typeof v === "string" &&
+            v.trim().length > 0
+          ) {
+            filtered[k] = v;
+          }
+        }
+        if (Object.keys(filtered).length > 0) {
+          paneCwds = filtered;
+        }
+      }
+
+      validSessions.push({
+        id: s.id,
+        name: s.name.trim(),
+        tabs: validTabs,
+        activeTabId,
+        floatingPaneId: null,
+        floatingVisible: false,
+        createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
+        ...(paneCwds ? { paneCwds } : {}),
+      });
+    }
+
+    if (validSessions.length === 0) return null;
+
+    const activeSessionId =
+      typeof parsed.activeSessionId === "string" &&
+      validSessions.some((s) => s.id === parsed.activeSessionId)
+        ? parsed.activeSessionId
+        : validSessions[0].id;
+
+    return { sessions: validSessions, activeSessionId };
+  } catch {
+    return null;
+  }
+}
+
+export function splitLeaf(
+  node: SplitNode,
+  targetPaneId: string,
+  newPaneId: string,
+  direction: SplitDirection
+): SplitNode {
+  if (node.type === "leaf") {
+    if (node.paneId !== targetPaneId) return node;
+    return {
+      type: "split",
+      id: nextId("split"),
+      direction,
+      first: node,
+      second: { type: "leaf", paneId: newPaneId },
+    };
+  }
+  const nextFirst = splitLeaf(node.first, targetPaneId, newPaneId, direction);
+  if (nextFirst !== node.first) {
+    return { ...node, first: nextFirst };
+  }
+  const nextSecond = splitLeaf(node.second, targetPaneId, newPaneId, direction);
+  if (nextSecond !== node.second) {
+    return { ...node, second: nextSecond };
+  }
+  return node;
+}
+
+export function removeLeaf(
+  node: SplitNode,
+  targetPaneId: string
+): SplitNode | null {
+  if (node.type === "leaf") {
+    return node.paneId === targetPaneId ? null : node;
+  }
+  const nextFirst = removeLeaf(node.first, targetPaneId);
+  if (nextFirst === null) return node.second;
+  if (nextFirst !== node.first) return { ...node, first: nextFirst };
+
+  const nextSecond = removeLeaf(node.second, targetPaneId);
+  if (nextSecond === null) return node.first;
+  if (nextSecond !== node.second) return { ...node, second: nextSecond };
+
+  return node;
+}
+
+export function createTab(indexLabel: number): TerminalTab {
+  const paneId = nextId("pane");
+  return {
+    id: nextId("tab"),
+    title: `Shell ${indexLabel}`,
+    root: { type: "leaf", paneId },
+    activePaneId: paneId,
+  };
+}
+
+export function createSession(name: string): TerminalSession {
+  const firstTab = createTab(1);
+  return {
+    id: nextId("session"),
+    name,
+    tabs: [firstTab],
+    activeTabId: firstTab.id,
+    floatingPaneId: null,
+    floatingVisible: false,
+    createdAt: Date.now(),
+  };
+}

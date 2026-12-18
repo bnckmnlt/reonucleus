@@ -57,20 +57,40 @@ fn format_ms_stamp(ms: u64) -> String {
     format!("{mins:02}:{secs:02}.{tenths}")
 }
 
-struct TempDirGuard(PathBuf);
+fn create_private_dir_all(dir: &Path) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(dir) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to use symlinked directory {}",
+                dir.display()
+            ));
+        }
+    }
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("Failed to secure permissions on {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
+pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
-    fn create() -> Result<Self, String> {
+    pub(crate) fn create() -> Result<Self, String> {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "reonucleus-install-{}-{seq}",
             std::process::id()
         ));
-        fs::create_dir_all(&dir).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+        create_private_dir_all(&dir)?;
         Ok(Self(dir))
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -249,12 +269,13 @@ fn read_capped_stderr<R: Read>(mut reader: R) -> Vec<u8> {
     buf
 }
 
-fn run_download_monitored(
+fn run_download_monitored<'a>(
     mut cmd: Command,
     dest: &Path,
     total_bytes: u64,
     timeout: Duration,
-    ctx: Option<&RunContext>,
+    check_cancel: Option<&dyn Fn() -> bool>,
+    mut on_progress: Option<&mut (dyn FnMut(u64, u64, u64) + 'a)>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -285,7 +306,7 @@ fn run_download_monitored(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                if is_cancelled() {
+                if check_cancel.is_some_and(|f| f()) {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(CANCELLED_ERR.to_string());
@@ -296,7 +317,7 @@ fn run_download_monitored(
                     let _ = child.wait();
                     return Err("Download timed out".to_string());
                 }
-                if let Some(c) = ctx {
+                if let Some(cb) = on_progress.as_deref_mut() {
                     if now.duration_since(last_emit) >= EMIT_THROTTLE {
                         let done = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
                         let dt = now.duration_since(prev_sample_at).as_secs_f64();
@@ -310,7 +331,7 @@ fn run_download_monitored(
                             prev_bytes = done;
                             prev_sample_at = now;
                         }
-                        c.emit_transfer(None, done, total_bytes, smoothed_bps);
+                        cb(done, total_bytes, smoothed_bps);
                         last_emit = now;
                     }
                 }
@@ -329,10 +350,10 @@ fn run_download_monitored(
         .unwrap_or_default();
 
     if status.success() && dest.is_file() {
-        if let Some(c) = ctx {
+        if let Some(cb) = on_progress {
             let final_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(total_bytes);
             let final_total = total_bytes.max(final_len);
-            c.emit_transfer(None, final_len, final_total, smoothed_bps);
+            cb(final_len, final_total, smoothed_bps);
         }
         Ok(())
     } else {
@@ -376,15 +397,17 @@ fn build_curl_download_cmd(
     curl
 }
 
-fn download_file_resumable(
+pub(crate) fn download_url_with_progress<'a>(
     url: &str,
     dest: &Path,
     known_total: u64,
     allow_resume: bool,
     timeout: Duration,
-    ctx: Option<&RunContext>,
+    check_cancel: Option<&dyn Fn() -> bool>,
+    mut on_progress: Option<&mut (dyn FnMut(u64, u64, u64) + 'a)>,
 ) -> Result<(), String> {
-    if is_cancelled() {
+    let cancelled = || check_cancel.is_some_and(|f| f());
+    if cancelled() {
         return Err(CANCELLED_ERR.to_string());
     }
     let dest_str = dest
@@ -392,7 +415,7 @@ fn download_file_resumable(
         .ok_or_else(|| "Destination path is not valid UTF-8".to_string())?;
     let total_bytes = if known_total > 0 {
         known_total
-    } else if ctx.is_some() {
+    } else if on_progress.is_some() {
         probe_content_length(url)
     } else {
         0
@@ -401,8 +424,8 @@ fn download_file_resumable(
     if allow_resume {
         let existing_len = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
         if total_bytes > 0 && existing_len == total_bytes {
-            if let Some(c) = ctx {
-                c.emit_transfer(None, existing_len, total_bytes, 0);
+            if let Some(cb) = on_progress.as_deref_mut() {
+                cb(existing_len, total_bytes, 0);
             }
             return Ok(());
         }
@@ -418,22 +441,29 @@ fn download_file_resumable(
     } else {
         0
     };
-    if let Some(c) = ctx {
-        c.emit_transfer(None, initial_done, total_bytes, 0);
+    if let Some(cb) = on_progress.as_deref_mut() {
+        cb(initial_done, total_bytes, 0);
     }
 
     let mut last_err = String::new();
     for ipv4_only in [true, false] {
-        if is_cancelled() {
+        if cancelled() {
             return Err(CANCELLED_ERR.to_string());
         }
         let has_partial = allow_resume
             && fs::metadata(dest).map(|m| m.len()).unwrap_or(0) > 0;
         let curl = build_curl_download_cmd(ipv4_only, has_partial, dest_str, url);
-        match run_download_monitored(curl, dest, total_bytes, timeout, ctx) {
+        match run_download_monitored(
+            curl,
+            dest,
+            total_bytes,
+            timeout,
+            check_cancel,
+            on_progress.as_deref_mut(),
+        ) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                if is_cancelled() {
+                if cancelled() {
                     return Err(CANCELLED_ERR.to_string());
                 }
                 if !allow_resume {
@@ -444,7 +474,7 @@ fn download_file_resumable(
         }
     }
 
-    if is_cancelled() {
+    if cancelled() {
         return Err(CANCELLED_ERR.to_string());
     }
 
@@ -459,8 +489,15 @@ fn download_file_resumable(
         } else {
             wget.args(["-qO", dest_str, url]);
         }
-        run_download_monitored(wget, dest, total_bytes, timeout, ctx)
-            .map_err(|e| format!("Download failed (curl: {last_err}; wget: {e})"))
+        run_download_monitored(
+            wget,
+            dest,
+            total_bytes,
+            timeout,
+            check_cancel,
+            on_progress,
+        )
+        .map_err(|e| format!("Download failed (curl: {last_err}; wget: {e})"))
     }
 
     #[cfg(windows)]
@@ -478,9 +515,45 @@ fn download_file_resumable(
         .env("REO_URL", url)
         .env("REO_OUT", dest_str);
 
-        run_download_monitored(ps, dest, total_bytes, timeout, ctx)
-            .map_err(|e| format!("Download failed (curl: {last_err}; PowerShell: {e})"))
+        run_download_monitored(
+            ps,
+            dest,
+            total_bytes,
+            timeout,
+            check_cancel,
+            on_progress,
+        )
+        .map_err(|e| format!("Download failed (curl: {last_err}; PowerShell: {e})"))
     }
+}
+
+fn download_file_resumable(
+    url: &str,
+    dest: &Path,
+    known_total: u64,
+    allow_resume: bool,
+    timeout: Duration,
+    ctx: Option<&RunContext>,
+) -> Result<(), String> {
+    let mut emit = |done: u64, total: u64, speed_bps: u64| {
+        if let Some(c) = ctx {
+            c.emit_transfer(None, done, total, speed_bps);
+        }
+    };
+    let cb: Option<&mut dyn FnMut(u64, u64, u64)> = if ctx.is_some() {
+        Some(&mut emit)
+    } else {
+        None
+    };
+    download_url_with_progress(
+        url,
+        dest,
+        known_total,
+        allow_resume,
+        timeout,
+        Some(&is_cancelled),
+        cb,
+    )
 }
 
 fn download_file(
@@ -492,13 +565,32 @@ fn download_file(
     download_file_resumable(url, dest, 0, false, timeout, ctx)
 }
 
-fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
+fn fetch_json_with_cancel(
+    url: &str,
+    check_cancel: Option<&dyn Fn() -> bool>,
+) -> Result<serde_json::Value, String> {
     let temp = TempDirGuard::create()?;
     let json_path = temp.path().join("release.json");
-    download_file(url, &json_path, Duration::from_secs(60), None)?;
+    download_url_with_progress(
+        url,
+        &json_path,
+        0,
+        false,
+        Duration::from_secs(60),
+        check_cancel,
+        None,
+    )?;
     let raw = fs::read_to_string(&json_path)
         .map_err(|e| format!("Failed to read downloaded metadata: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("Failed to parse release JSON: {e}"))
+}
+
+pub(crate) fn fetch_json_unconditional(url: &str) -> Result<serde_json::Value, String> {
+    fetch_json_with_cancel(url, None)
+}
+
+fn fetch_json(url: &str) -> Result<serde_json::Value, String> {
+    fetch_json_with_cancel(url, Some(&is_cancelled))
 }
 
 fn find_github_asset_url(release: &serde_json::Value, suffix: &str) -> Result<String, String> {
@@ -1169,9 +1261,11 @@ fn pull_ollama_model_direct_oci(
     let manifest = parse_oci_model_manifest(&manifest_json)?;
 
     let short_hex = &manifest.model_digest["sha256:".len()..("sha256:".len() + 12)];
-    let cache_dir = std::env::temp_dir().join("reonucleus-ollama-cache");
-    fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("Failed to create Ollama download cache dir: {e}"))?;
+    let cache_dir = dirs::cache_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("reonucleus")
+        .join("ollama-cache");
+    create_private_dir_all(&cache_dir)?;
 
     let gguf_name = format!("reonucleus-blob-{short_hex}.gguf");
     let gguf_path = cache_dir.join(&gguf_name);

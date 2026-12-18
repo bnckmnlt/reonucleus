@@ -514,16 +514,15 @@ button svg {
    ========================================================================== */
 
 .app-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
   height: 100dvh;
+  border-radius: var(--window-radius, 12px);
+  border: 1px solid var(--color-border-hairline, rgba(255, 255, 255, 0.1));
+  overflow: hidden;
   background-color: rgba(var(--rgb-bg-base), var(--app-opacity));
-}
-
-:root[data-surface="glass"] .app-shell {
-  backdrop-filter: var(--blur-float);
-  -webkit-backdrop-filter: var(--blur-float);
 }
 
 .topbar {
@@ -863,9 +862,9 @@ button svg {
   z-index: var(--z-floating);
 }
 
-:root[data-surface="glass"] .floating-pane-window {
-  backdrop-filter: var(--blur-float);
-  -webkit-backdrop-filter: var(--blur-float);
+:root[data-surface="glass"] .floating-pane-window.is-open {
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 [dir="rtl"] .floating-pane-window {
@@ -2109,8 +2108,6 @@ label.setting-row-title {
   border-radius: var(--radius-pill, 999px);
   background-color: rgba(var(--rgb-bg-floating), var(--app-opacity));
   border: 1px solid var(--color-border-glass);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
   pointer-events: none;
   white-space: nowrap;
@@ -2138,13 +2135,6 @@ label.setting-row-title {
 }
 
 /* Frameless Window Shell & Ambient Gradient Backdrop */
-.app-shell {
-  position: relative;
-  border-radius: var(--window-radius, 12px);
-  border: 1px solid var(--color-border-hairline, rgba(255, 255, 255, 0.1));
-  overflow: hidden;
-}
-
 .app-shell > .topbar,
 .app-shell > .terminal-stage {
   position: relative;
@@ -2190,6 +2180,27 @@ label.setting-row-title {
     radial-gradient(62% 52% at 14% 8%, rgba(37, 99, 235, 0.16), transparent 72%),
     radial-gradient(54% 48% at 88% 16%, rgba(8, 145, 178, 0.12), transparent 70%),
     radial-gradient(58% 55% at 50% 96%, rgba(124, 58, 237, 0.1), transparent 74%);
+}
+
+:root[data-theme="cloudy_mist"] .ambient-backdrop {
+  background:
+    radial-gradient(62% 52% at 14% 8%, rgba(74, 118, 168, 0.15), transparent 72%),
+    radial-gradient(54% 48% at 88% 16%, rgba(56, 142, 160, 0.11), transparent 70%),
+    radial-gradient(58% 55% at 50% 96%, rgba(100, 116, 139, 0.1), transparent 74%);
+}
+
+:root[data-theme="one_dark"] .ambient-backdrop {
+  background:
+    radial-gradient(62% 52% at 14% 8%, rgba(97, 175, 239, 0.3), transparent 72%),
+    radial-gradient(54% 48% at 88% 16%, rgba(86, 182, 194, 0.2), transparent 70%),
+    radial-gradient(58% 55% at 50% 96%, rgba(198, 120, 221, 0.18), transparent 74%);
+}
+
+:root[data-theme="retro_crt"] .ambient-backdrop {
+  background:
+    radial-gradient(62% 52% at 14% 8%, rgba(78, 168, 101, 0.24), transparent 72%),
+    radial-gradient(54% 48% at 88% 16%, rgba(58, 138, 88, 0.16), transparent 70%),
+    radial-gradient(58% 55% at 50% 96%, rgba(180, 152, 74, 0.12), transparent 74%);
 }
 
 /* Frameless Drag Region & Window Controls */
@@ -2290,9 +2301,6 @@ label.setting-row-title {
     opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
     visibility 180ms linear;
-  will-change: transform, opacity;
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
 }
 
 .floating-pane-window.is-resizing {
@@ -2303,6 +2311,7 @@ label.setting-row-title {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
+  will-change: transform, opacity;
   transform: translate(-50%, -50%) scale(1);
 }
 
@@ -2760,6 +2769,23 @@ label.setting-row-title {
   word-break: break-word;
 }
 
+.status-pill-stack {
+  position: absolute;
+  right: var(--space-4, 16px);
+  bottom: var(--space-4, 16px);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.status-pill-stack > .tool-install-pill {
+  position: static;
+  pointer-events: auto;
+}
+
 .tool-install-pill {
   position: absolute;
   right: var(--space-4, 16px);
@@ -2888,6 +2914,26 @@ label.setting-row-title {
   transform: scale(0.96);
 }
 
+.onboarding-skip-btn:disabled,
+.onboarding-primary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
 .onboarding-primary-btn {
   display: inline-flex;
   align-items: center;
@@ -2897,7 +2943,7 @@ label.setting-row-title {
   border: none;
   border-radius: 8px;
   background-color: var(--color-accent, #6e8efb);
-  color: #ffffff;
+  color: var(--color-accent-contrast, #0a0a0a);
   font: inherit;
   font-size: var(--text-xs, 12px);
   font-weight: var(--weight-semibold, 600);

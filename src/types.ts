@@ -46,6 +46,7 @@ export interface AppConfig {
   onboarding_completed: boolean;
   shortcuts: Record<string, string>;
   tui_mouse_selection: boolean;
+  auto_update: boolean;
 }
 
 export interface ToolStatus {
@@ -80,6 +81,33 @@ export interface ToolInstallProgressPayload {
   elapsed_ms?: number;
   logs?: string[];
   results: ToolInstallItemResult[];
+}
+
+export type AppUpdatePhase =
+  | "idle"
+  | "checking"
+  | "up_to_date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "ready_to_restart"
+  | "error";
+
+export interface AppUpdateState {
+  phase: AppUpdatePhase;
+  current_version: string;
+  latest_version: string | null;
+  update_available: boolean;
+  applied_version: string | null;
+  release_url: string | null;
+  release_notes: string | null;
+  asset_name: string | null;
+  asset_size: number;
+  bytes_done: number;
+  speed_bps: number;
+  percent: number | null;
+  can_self_update: boolean;
+  message: string;
 }
 
 export interface ShellOption {
