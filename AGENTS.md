@@ -2,9 +2,9 @@
 
 ## Verification & Local Install
 
-- Verify changes with `npm run check` (`scripts/check-invariants.mjs`, `tsc --noEmit`, `cargo test`, `cargo clippy --all-targets -- -D warnings`; enforced by `.githooks/pre-commit`).
+- Verify changes with `npm run check` (`scripts/check-invariants.mjs`, `tsc --noEmit`, `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`; enforced by `.githooks/pre-commit`).
 - Build and atomically update `~/.local/bin/reonucleus` on Linux with `npm run install:local`. Leave running `reonucleus` processes untouched—the active CLI session often runs inside Reonucleus.
-- Keep version numbers identical across `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`.
+- Keep version numbers synchronized across `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`.
 
 ## Runtime & Platform Constraints
 

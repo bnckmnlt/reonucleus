@@ -1,6 +1,6 @@
 # Reonucleus Product Overview &amp; Usage Guide
 
-**Reonucleus** is a compact (~5.1 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5**.
+**Reonucleus** is a compact (~5.2 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5**.
 
 It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling with a Warp-inspired translucent ambient interface (`ui-sdk.dev × Warp`), native AI-CLI interoperability (`agy`, `claude`, `codex`), subscription-free local AI assistance (`ollama` + `qwen3:1.7b`), and cryptographically verified in-app updates.
 
@@ -24,8 +24,8 @@ It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling 
   - **Linux**: Bash, Zsh, Fish, and Nushell.
 
 ### Fresh Launch vs. Saved Workspace Restoration
-- **Fresh app launch**: Opens cleanly in your home directory (`~/`) with a fresh shell ready for immediate work.
-- **Workspaces (`Ctrl+Shift+O`)**: Create, rename inline, switch, or delete persistent named workspaces stored privately in `sessions.json` (`0o600` on Unix). Reopening or switching to a saved workspace reconstructs its tabs, nested split layout, and recovers each pane&apos;s last recorded working directory using shell-aware quoting.
+- **Fresh app launch**: Opens cleanly in your home directory (`~/`) with a fresh shell ready for immediate work. If a saved custom shell binary was later uninstalled, Reonucleus falls back safely to the default system shell instead of failing to spawn.
+- **Workspaces (`Ctrl+Shift+O`)**: Create, rename inline, switch, or delete persistent named workspaces stored privately in `sessions.json` (written atomically via `0o600` temp file + `sync_all()` + `rename` with symlink rejection on Unix, alongside `config.json`). Reopening or switching to a saved workspace reconstructs its tabs, nested split layout, and recovers each pane&apos;s last recorded working directory using shell-aware quoting.
 
 ---
 
@@ -33,12 +33,12 @@ It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling 
 
 Reonucleus models every tab as a true binary split tree (rather than flattening splits into rows/columns):
 
-- **Direct Splits**: `Alt+N` splits the focused pane to the **right**; `Alt+Shift+N` splits the focused pane **down**; `Ctrl+D` closes the active pane (and exits the app cleanly when closing the final pane).
+- **Direct Splits &amp; Focus**: `Alt+N` splits the focused pane to the **right**; `Alt+Shift+N` splits the focused pane **down**; `Alt+H` / `Alt+L` focus the previous / next split pane; `Alt+W` closes the active pane (or floating scratchpad); `Ctrl+D` sends EOF to close the active shell (and exits the app cleanly when closing the final pane).
 - **Zellij-Style Pane Chord Mode (`Ctrl+P`)**:
-  - `r` — Split right
+  - `n` / `r` — Split right
   - `d` — Split down
   - `x` — Close active pane
-  - `w` — Toggle floating scratchpad
+  - `w` / `f` — Toggle floating scratchpad
   - `h` / `l` — Move focus left / right across panes
 - **Zellij-Style Tab Chord Mode (`Ctrl+Shift+T`)**:
   - `n` — New tab
@@ -55,22 +55,22 @@ Reonucleus models every tab as a true binary split tree (rather than flattening 
 
 ## 4. Instant Overlays &amp; Full-Scrollback Search
 
-All navigation overlays render natively inside Reonucleus&apos;s fast floating UI rather than shelling out to OS-specific popups:
+All navigation overlays render natively inside Reonucleus&apos;s fast floating UI rather than shelling out to OS-specific popups. Toggling an open overlay closed performs zero redundant IPC fetches, and directory/file walks cache results for `10s` to keep repeated lookups instantaneous:
 
 | Shortcut | Overlay | Behavior |
 | --- | --- | --- |
 | `Ctrl+Shift+F` | **Scrollback Search** | Searches the full 5,000-line scrollback buffer (not just the visible viewport) with match highlights, previous/next scroll jump, case-sensitive (`Aa`) toggle, and regex (`.*`) toggle—keeping `Ctrl+F` free for shells and AI CLIs. |
-| `Ctrl+R` | **Command History** | Instant fuzzy search across `~/.bash_history`, `~/.zsh_history`, and Windows PowerShell `PSReadLine` history. |
+| `Ctrl+R` | **Command History** | Instant fuzzy search across `~/.bash_history`, `~/.zsh_history`, and Windows PowerShell `PSReadLine` history (cleanly discarding partial leading lines at the `2 MB` tail-read boundary). |
 | `Alt+Z` | **Recent Directories (`zoxide`)** | Fuzzy jump across your frecency-ranked recently visited directories. |
-| `Alt+C` | **Directory Browser (`$HOME`)** | Bounded directory walk (`1.8s` deadline, `2,500`-dir cap) across `$HOME` with shell-aware quoted `cd`. |
-| `Ctrl+T` | **Fuzzy File Picker** | Searches files under the workspace/home tree and inserts the safely quoted path at the cursor. |
+| `Alt+C` | **Directory Browser (`$HOME`)** | Bounded directory walk (`1.8s` deadline, `2,500`-dir cap, `10s` TTL cache) across `$HOME` with shell-aware quoted `cd`. |
+| `Ctrl+T` | **Fuzzy File Picker** | Searches files under the workspace/home tree (`10s` TTL cache) and inserts the safely quoted path at the cursor. |
 
 ---
 
 ## 5. AI Command Bar (`Alt+A`) &amp; Headless Tool Setup
 
 ### AI Command Bar (`Alt+A`)
-Open the command bar anytime (or send selected terminal text directly into it from the right-click context menu):
+Open the command bar anytime (or send selected terminal text directly into it via **Right-Click &rarr; Enhance in AI…**):
 
 1. **Enhance Prompt** — Rewrites rough instructions into clean, structured prompts for coding agents and AI CLIs.
 2. **Suggest Cmd** — Translates natural language into an exact Linux or Windows shell command tailored to your active shell.
@@ -82,8 +82,8 @@ Open the command bar anytime (or send selected terminal text directly into it fr
 ### Headless CLI Tool Setup &amp; Live TUI Monitor
 On first launch—or anytime from **Settings (`Alt+,`) → About → Run Tool Setup**—Reonucleus detects and installs optional companion tools silently in the background with zero interactive desktop wizard popups:
 
-- **Default AI Engine**: `ollama` CLI + `qwen3:1.7b` fast reasoning weights (includes system service model detection under `/usr/share/ollama` and `/var/lib/ollama`, a `12s` zero-byte `/api/pull` stall watchdog, and an IPv4-first resumable OCI GGUF download + `ollama create` fallback).
-- **Productivity Companions**: `starship` prompt, `zoxide` smart `cd`, `fzf` fuzzy finder, and optional `claude` CLI.
+- **Default AI Engine**: `ollama` CLI + `qwen3:1.7b` fast reasoning weights (includes system service model detection under `/usr/share/ollama` and `/var/lib/ollama`, a `12s` zero-byte `/api/pull` stall watchdog, and an IPv4-first resumable OCI GGUF download verified with FIPS 180-4 SHA-256—evicting corrupted cached blobs automatically—plus `ollama create` fallback).
+- **Productivity Companions**: `starship` prompt, `zoxide` smart `cd`, `fzf` fuzzy finder (with `https://github.com/` origin and SHA-256 digest verification on GitHub archives), and optional `claude` CLI.
 - **Minimizable TUI Monitor**: Streams live `% · MB/s` download telemetry, a smooth `100ms` elapsed clock, **Cancel**, and **Minimize to Background** so you can keep working in your shell while setup completes.
 
 ---
@@ -92,9 +92,10 @@ On first launch—or anytime from **Settings (`Alt+,`) → About → Run Tool Se
 
 Reonucleus is tested specifically for daily workflows inside terminal coding agents (`agy`, `claude`, `codex`):
 
+- **Context-Aware AI CLI Copy Sanitization vs. Verbatim Terminal Copy**: When copying inside AI CLIs (`agy`, `claude`, `codex`, `gemini`, `aider`, `goose`, `opencode`, `qwen`, `cline`), Reonucleus automatically strips TUI chrome—outer `│`/`┃` box borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, full-width horizontal rules, and leading/trailing padding—while preserving fenced ```` ``` ```` code-block indentation. Copying from plain shells or editors (`vim`, `nano`) remains 100% verbatim.
 - **Drag-Scroll &amp; TUI Selection Retention**: Highlight text smoothly across scrollback boundaries and retain selections even inside mouse-tracking TUIs.
 - **Deadlock-Free Copy/Paste Across All Pairs**: Supports terminal&rarr;terminal, terminal&rarr;CLI, CLI&rarr;terminal, and CLI&rarr;CLI copy/paste cleanly on Wayland, X11, and Windows without clipboard stalls.
-- **Ubuntu-Style Right-Click Menu**: Copy, Paste, Send Selection to AI Prompt, Split Right/Down, Clear Scrollback, and **Force Reset Pane**.
+- **Ubuntu-Style Right-Click Menu**: **Copy**, **Paste**, **Enhance in AI…**, **Copy Visible Screen**, **Select All**, **Mouse Selection in CLI Apps**, **Find in Terminal…**, **Split Right** / **Split Down**, **Clear Terminal**, **Force Reset Pane**, and **Close Pane**.
 - **Native Image Paste &amp; File Drag-and-Drop**: Press `Ctrl+V`, `Ctrl+Shift+V`, or **Right-Click → Paste** with a screenshot on the clipboard (or drag an image/file onto the pane) to save a private `0o600` temp PNG (capped at 20 MB, auto-pruned after 24h) and pass its path cleanly to AI CLIs and shells.
 
 ---
@@ -114,10 +115,10 @@ Open **Settings (`Alt+,`)** (rendered as a solid, high-legibility overlay indepe
 
 ### In-App Self-Updater (`Settings → About`)
 - **Manual Check**: Click **Check for Updates** to query GitHub Releases (10-minute response cache), review available version size and release notes, and install with one click.
-- **Automatic Updates**: Toggle **Automatic updates** to verify and stage new releases in the background. Active shell sessions are never forcibly killed—the updated binary takes effect automatically in new windows or immediately via **Relaunch Terminal**.
+- **Automatic Updates**: Toggle **Automatic updates** to verify and stage new releases in the background. Active shell sessions are never forcibly killed—the updated binary takes effect automatically in new windows or immediately via **Relaunch Terminal** (which spawns the updated Reonucleus window in `$HOME` before tearing down active PTYs—never restarting the OS or desktop session).
 - **Cryptographic Integrity**: Every download verifies exact size, ELF/PE headers, and a FIPS 180-4 `SHA-256` digest against the official GitHub Release before performing an atomic binary swap.
 
 ### Emergency Recovery
 - **`Ctrl+Alt+Shift+Q`**: Immediate **Force Quit** terminating all shell process trees cleanly.
 - **`Shift+Click` Window Close**: Force-exit bypass if a child process holds the window open.
-- **Right-Click → Force Reset Pane**: Terminates the stuck pane&apos;s process group (`killpg` `SIGHUP` on Unix, `taskkill /T /F` on Windows) and spawns a fresh shell in place.
+- **Right-Click → Force Reset Pane**: Terminates the stuck pane&apos;s process group (direct guarded POSIX `killpg` `SIGHUP` on Unix, PID-guarded `taskkill /T /F` on Windows) and spawns a fresh shell in place.
