@@ -59,11 +59,20 @@ impl Drop for RunningGuard {
     }
 }
 
+fn strip_deleted_exe_suffix(path: PathBuf) -> PathBuf {
+    if let Some(s) = path.to_str() {
+        if let Some(stripped) = s.strip_suffix(" (deleted)") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
 /// Captures the clean executable path before any atomic self-update rename can
 /// cause Linux `/proc/self/exe` to report a ` (deleted)` suffix, and removes
 /// leftover Windows `.old` binaries from a prior update.
 pub fn init_startup_exe() {
-    let resolved = std::env::current_exe().ok();
+    let resolved = std::env::current_exe().ok().map(strip_deleted_exe_suffix);
     let _ = STARTUP_EXE.set(resolved.clone());
 
     #[cfg(windows)]
@@ -86,6 +95,7 @@ fn startup_exe_path() -> Result<PathBuf, String> {
         .get()
         .and_then(|opt| opt.clone())
         .or_else(|| std::env::current_exe().ok())
+        .map(strip_deleted_exe_suffix)
         .ok_or_else(|| "Unable to resolve current Reonucleus executable path".to_string())
 }
 
@@ -874,12 +884,15 @@ pub fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
         ));
     }
 
-    app.state::<crate::pty::PtyManager>().kill_all();
-
     let mut cmd = Command::new(&exe_path);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(home) = dirs::home_dir() {
+        if home.is_dir() {
+            cmd.current_dir(home);
+        }
+    }
 
     #[cfg(unix)]
     {
@@ -887,8 +900,18 @@ pub fn relaunch_app(app: tauri::AppHandle) -> Result<(), String> {
         cmd.process_group(0);
     }
 
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+
+    // Spawn the updated terminal window before tearing down current tabs so a
+    // spawn error never kills the active session.
     cmd.spawn()
         .map_err(|e| format!("Failed to launch updated Reonucleus: {e}"))?;
+    app.state::<crate::pty::PtyManager>().kill_all();
     app.exit(0);
     Ok(())
 }
@@ -1021,5 +1044,17 @@ mod tests {
             Some(&expected_hash)
         )
         .is_ok());
+    }
+
+    #[test]
+    fn strips_linux_deleted_exe_suffix() {
+        assert_eq!(
+            strip_deleted_exe_suffix(PathBuf::from("/home/user/.local/bin/reonucleus (deleted)")),
+            PathBuf::from("/home/user/.local/bin/reonucleus")
+        );
+        assert_eq!(
+            strip_deleted_exe_suffix(PathBuf::from("/home/user/.local/bin/reonucleus")),
+            PathBuf::from("/home/user/.local/bin/reonucleus")
+        );
     }
 }

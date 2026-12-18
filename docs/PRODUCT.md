@@ -114,10 +114,10 @@ Open **Settings (`Alt+,`)** (rendered as a solid, high-legibility overlay indepe
 
 ### In-App Self-Updater (`Settings → About`)
 - **Manual Check**: Click **Check for Updates** to query GitHub Releases (10-minute response cache), review available version size and release notes, and install with one click.
-- **Automatic Updates**: Toggle **Automatic updates** to verify and stage new releases in the background. Active shell sessions are never forcibly killed—the updated binary takes effect automatically on next launch or immediately via **Restart Now**.
+- **Automatic Updates**: Toggle **Automatic updates** to verify and stage new releases in the background. Active shell sessions are never forcibly killed—the updated binary takes effect automatically in new windows or immediately via **Relaunch Terminal**.
 - **Cryptographic Integrity**: Every download verifies exact size, ELF/PE headers, and a FIPS 180-4 `SHA-256` digest against the official GitHub Release before performing an atomic binary swap.
 
 ### Emergency Recovery
 - **`Ctrl+Alt+Shift+Q`**: Immediate **Force Quit** terminating all shell process trees cleanly.
 - **`Shift+Click` Window Close**: Force-exit bypass if a child process holds the window open.
-- **Right-Click → Force Reset Pane**: Kills the stuck pane&apos;s process group (`-pgid` `SIGHUP` on Unix, `taskkill /T /F` on Windows) and spawns a fresh shell in place.
+- **Right-Click → Force Reset Pane**: Terminates the stuck pane&apos;s process group (`killpg` `SIGHUP` on Unix, `taskkill /T /F` on Windows) and spawns a fresh shell in place.

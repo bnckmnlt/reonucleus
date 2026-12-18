@@ -27,7 +27,7 @@ Modern developer workflows bounce constantly between nested splits, long AI codi
 
 | Capability | How Reonucleus Handles It |
 | --- | --- |
-| **Native Rust + ConPTY / Unix PTY Engine** | Built on `portable-pty` + OS-native WebViews (WebKitGTK / WebView2) with an adaptive zero-latency output coalescer (`0ms` immediate flush for `<1 KB` interactive echoes, `3ms` / `64 KB` burst batching) and clean process-tree reaping (`-pgid` `SIGHUP` / `taskkill /T /F`). |
+| **Native Rust + ConPTY / Unix PTY Engine** | Built on `portable-pty` + OS-native WebViews (WebKitGTK / WebView2) with an adaptive zero-latency output coalescer (`0ms` immediate flush for `<1 KB` interactive echoes, `3ms` / `64 KB` burst batching) and clean process-tree reaping (`killpg` `SIGHUP` / `taskkill /T /F`). |
 | **Nested Binary-Split Tiling &amp; Persistent Workspaces** | True Zellij/Omakub-style nested splits (`Alt+N` / `Alt+Shift+N`, `Ctrl+P` Pane &amp; `Ctrl+Shift+T` Tab chord modes), borderless tabs, a resizable (`Ctrl+Scroll`) &amp; 4-corner-pinnable floating scratchpad (`Alt+F`), and renameable persistent workspaces (`Ctrl+Shift+O`) with per-pane directory recovery. |
 | **Instant Overlays &amp; Full-Scrollback Search** | `Ctrl+Shift+F` searches the entire 5,000-line scrollback buffer with regex &amp; case toggles without clashing with `Ctrl+F` in CLIs; `Ctrl+R` (history), `Alt+Z` (`zoxide`), `Alt+C` (bounded `$HOME` dirs), and `Ctrl+T` (files) all render inside Reonucleus&apos;s own floating UI on both Linux and Windows. |
 | **Subscription-Free Local AI Command Bar (`Alt+A`)** | **Enhance Prompt**, **Suggest Cmd**, and **Ask AI** run locally by default on `ollama` (`qwen3:1.7b` fast reasoning model)—no API key or subscription required—with optional `agy`, `claude`, and `auto` backends, sanitized bracketed-paste **Insert**, and `Suggest Cmd`-guarded **Run**. |
@@ -175,5 +175,5 @@ npm run install:local
 - **[Brand &amp; Design System Guidelines](./docs/BRAND_GUIDELINES.md)** — Split Nucleus vector lockups (`.design/logo/`), `ui-sdk.dev × Warp` semantic color tokens, 8 WCAG AA themes, and typography scale.
 - **[Security Policy](./SECURITY.md)** — Tauri CSP, bracketed-paste sanitization, owner-only file &amp; cache isolation, SHA-256 self-update verification, and vulnerability reporting.
 - **[Contributing Guide](./CONTRIBUTING.md)** — Linux &amp; Windows setup, cross-platform `#[cfg]` and UI performance rules, and pre-PR checks (`npm run check`).
-- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.5`).
+- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.6`).
 - **[License](./LICENSE)** — Released under the MIT License.

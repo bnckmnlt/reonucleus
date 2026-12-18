@@ -1081,7 +1081,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                           : ""
                                       }SHA-256 verified portable binary from GitHub Releases`
                                     : phase === "ready_to_restart"
-                                      ? "Installed on disk — active on next launch, or restart now (closes open shells)"
+                                      ? "Installed on disk — active in new windows automatically, or relaunch Reonucleus now (closes open tabs)"
                                       : updateState?.message ||
                                         "Check GitHub Releases for the latest Linux & Windows build"}
                                 </p>
@@ -1095,7 +1095,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   onClick={onRelaunchApp}
                                 >
                                   <RotateCcw size={14} aria-hidden="true" />
-                                  <span>Restart to Apply</span>
+                                  <span>Relaunch Terminal</span>
                                 </button>
                               ) : phase === "available" &&
                                 updateState?.can_self_update &&

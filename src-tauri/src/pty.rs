@@ -32,6 +32,48 @@ impl PtyManager {
     }
 }
 
+#[cfg(unix)]
+extern "C" {
+    fn getpgrp() -> i32;
+    fn killpg(pgrp: i32, sig: i32) -> i32;
+}
+
+#[cfg(any(unix, test))]
+fn valid_target_pgids(
+    fg_pgid: Option<i32>,
+    child_pid: Option<u32>,
+    self_pgid: i32,
+    self_pid: i32,
+) -> Vec<i32> {
+    let mut targets = Vec::with_capacity(2);
+    for candidate in [fg_pgid, child_pid.and_then(|p| i32::try_from(p).ok())]
+        .into_iter()
+        .flatten()
+    {
+        // Reject <= 1 so killpg never signals -1 (all user processes) or 0 (self group).
+        if candidate > 1
+            && candidate != self_pgid
+            && candidate != self_pid
+            && !targets.contains(&candidate)
+        {
+            targets.push(candidate);
+        }
+    }
+    targets
+}
+
+#[cfg(unix)]
+fn signal_pty_process_groups(fg_pgid: Option<i32>, child_pid: Option<u32>) {
+    const SIGHUP: i32 = 1;
+    let self_pgid = unsafe { getpgrp() };
+    let self_pid = i32::try_from(std::process::id()).unwrap_or(0);
+    for pgid in valid_target_pgids(fg_pgid, child_pid, self_pgid, self_pid) {
+        unsafe {
+            let _ = killpg(pgid, SIGHUP);
+        }
+    }
+}
+
 fn terminate_pty_session(session: PtySession, wait_inline: bool) {
     let PtySession {
         master,
@@ -42,10 +84,7 @@ fn terminate_pty_session(session: PtySession, wait_inline: bool) {
     } = session;
 
     #[cfg(unix)]
-    let pgid = master
-        .process_group_leader()
-        .filter(|&g| g > 0)
-        .or_else(|| pid.map(|p| p as i32));
+    let fg_pgid = master.process_group_leader();
 
     // Drop master/writer first so foreground shells/TUIs observe PTY hangup promptly.
     drop(master);
@@ -53,15 +92,7 @@ fn terminate_pty_session(session: PtySession, wait_inline: bool) {
 
     let kill_tree_and_reap = move || {
         #[cfg(unix)]
-        if let Some(g) = pgid {
-            use std::process::{Command, Stdio};
-            let _ = Command::new("kill")
-                .args(["-HUP", &format!("-{g}")])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
+        signal_pty_process_groups(fg_pgid, pid);
         #[cfg(windows)]
         if let Some(p) = pid {
             let mut cmd = std::process::Command::new("taskkill.exe");
@@ -72,8 +103,6 @@ fn terminate_pty_session(session: PtySession, wait_inline: bool) {
                 1024,
             );
         }
-        #[cfg(not(windows))]
-        let _ = pid;
 
         let mut child = child;
         let _ = child.kill();
@@ -817,5 +846,50 @@ mod tests {
             format_shell_cd_command("/bin/bash", "/tmp/it's here"),
             "\x15cd -- '/tmp/it'\\''s here'\r"
         );
+    }
+
+    #[test]
+    fn filters_unsafe_and_self_pgids_including_six_digit_pids() {
+        assert_eq!(valid_target_pgids(Some(-1), Some(1), 5000, 5001), Vec::<i32>::new());
+        assert_eq!(valid_target_pgids(Some(0), None, 5000, 5001), Vec::<i32>::new());
+        assert_eq!(valid_target_pgids(Some(5000), Some(5001), 5000, 5001), Vec::<i32>::new());
+        assert_eq!(
+            valid_target_pgids(Some(117_793), Some(117_793), 5000, 5001),
+            vec![117_793]
+        );
+        assert_eq!(
+            valid_target_pgids(Some(132_150), Some(117_793), 5000, 5001),
+            vec![132_150, 117_793]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminates_spawned_pty_without_signaling_caller_pgid() {
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .unwrap();
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"]);
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        let pid = child.process_id();
+        drop(pair.slave);
+        let writer = pair.master.take_writer().unwrap();
+
+        let session = PtySession {
+            master: pair.master,
+            writer: Arc::new(Mutex::new(writer)),
+            child,
+            pid,
+            osc_cwd: Arc::new(Mutex::new(None)),
+            shell_cmd: "/bin/sh".to_string(),
+        };
+        terminate_pty_session(session, true);
     }
 }

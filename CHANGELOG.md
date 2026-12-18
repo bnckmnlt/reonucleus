@@ -4,6 +4,15 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6] - 2026-12-18
+
+### Fixed
+- **Prevent Linux Desktop Session Logout on Relaunch / Pane Close**: Replaced external `/usr/bin/kill -HUP -<pgid>` in `src-tauri/src/pty.rs`—where `procps-ng` `getopt_long` misparsed 6-digit PIDs starting with `1` (`100000..199999`) as `-1` (`kill(-1, SIGHUP)`)—with direct POSIX `killpg(pgid, SIGHUP)` strictly guarded against `<= 1`, self-PGID, and self-PID.
+- **Safer Terminal-Only Relaunch (`relaunch_app`)**: Reordered `src-tauri/src/updater.rs` to launch the updated Reonucleus window in `$HOME` (`process_group(0)` on Unix, `CREATE_NEW_PROCESS_GROUP` on Windows) before tearing down active PTYs so a spawn error never closes open tabs, and stripped Linux `/proc/self/exe` `" (deleted)"` suffixes automatically.
+
+### Changed
+- **Clearer Relaunch Action Copy**: Renamed the post-update buttons from **Restart to Apply** / **Restart** to **Relaunch Terminal** / **Relaunch** to make clear that only the Reonucleus terminal window restarts—never the OS or desktop session.
+
 ## [0.3.5] - 2026-12-18
 
 ### Added
@@ -89,6 +98,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.6]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.4...v0.3.5
 [0.3.4]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.2...v0.3.3

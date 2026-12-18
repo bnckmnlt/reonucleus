@@ -2280,10 +2280,10 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         className="tool-install-pill-link"
-                        title="Closes active shell sessions and relaunches Reonucleus"
+                        title="Closes active tabs and relaunches Reonucleus"
                         onClick={handleRelaunchApp}
                       >
-                        Restart
+                        Relaunch
                       </button>
                       <button
                         type="button"
