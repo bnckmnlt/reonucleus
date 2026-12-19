@@ -34,7 +34,11 @@ $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";
 $RepoDir = $PSScriptRoot
 Write-Host "==> Building Reonucleus frontend..." -ForegroundColor Cyan
 Push-Location $RepoDir
-npm install
+if (Test-Path (Join-Path $RepoDir "package-lock.json")) {
+    npm ci
+} else {
+    npm install
+}
 npm run build
 
 Write-Host "==> Compiling portable Rust binary (release)..." -ForegroundColor Cyan
