@@ -15,6 +15,7 @@ struct PtySession {
     pid: Option<u32>,
     osc_cwd: Arc<Mutex<Option<String>>>,
     shell_cmd: String,
+    last_size: (u16, u16),
 }
 
 #[derive(Default)]
@@ -161,6 +162,15 @@ fn command_exists(bin: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn resize_decision(current: (u16, u16), rows: u16, cols: u16) -> Option<(u16, u16)> {
+    let next = (rows.max(1), cols.max(1));
+    if next == current {
+        None
+    } else {
+        Some(next)
+    }
+}
+
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,
@@ -172,14 +182,22 @@ pub fn pty_spawn(
     cwd: Option<String>,
 ) -> Result<(), String> {
     {
-        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        if let Some(existing) = sessions.get(&id) {
-            let _ = existing.master.resize(PtySize {
-                rows: rows.max(1),
-                cols: cols.max(1),
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        if let Some(existing) = sessions.get_mut(&id) {
+            if let Some(next) = resize_decision(existing.last_size, rows, cols) {
+                if existing
+                    .master
+                    .resize(PtySize {
+                        rows: next.0,
+                        cols: next.1,
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    })
+                    .is_ok()
+                {
+                    existing.last_size = next;
+                }
+            }
             return Ok(());
         }
     }
@@ -258,6 +276,7 @@ pub fn pty_spawn(
         pid,
         osc_cwd,
         shell_cmd,
+        last_size: (rows.max(1), cols.max(1)),
     };
 
     {
@@ -272,6 +291,7 @@ pub fn pty_spawn(
         let mut buf = [0u8; 32768];
         loop {
             match reader.read(&mut buf) {
+                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     if tx.send(buf[..n].to_vec()).is_err() {
@@ -790,19 +810,24 @@ pub fn pty_resize(
     rows: u16,
     cols: u16,
 ) -> Result<(), String> {
-    let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+    let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
     let session = sessions
-        .get(&id)
+        .get_mut(&id)
         .ok_or_else(|| format!("unknown pty session: {id}"))?;
+    let Some(next) = resize_decision(session.last_size, rows, cols) else {
+        return Ok(());
+    };
     session
         .master
         .resize(PtySize {
-            rows: rows.max(1),
-            cols: cols.max(1),
+            rows: next.0,
+            cols: next.1,
             pixel_width: 0,
             pixel_height: 0,
         })
-        .map_err(|e| format!("resize failed: {e}"))
+        .map_err(|e| format!("resize failed: {e}"))?;
+    session.last_size = next;
+    Ok(())
 }
 
 #[tauri::command]
@@ -975,6 +1000,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resize_decision_skips_when_size_unchanged() {
+        assert_eq!(resize_decision((80, 24), 80, 24), None);
+    }
+
+    #[test]
+    fn resize_decision_returns_next_when_size_changed() {
+        assert_eq!(resize_decision((80, 24), 100, 40), Some((100, 40)));
+    }
+
+    #[test]
+    fn resize_decision_clamps_zero_dimensions_to_one() {
+        assert_eq!(resize_decision((80, 24), 0, 0), Some((1, 1)));
+        assert_eq!(resize_decision((1, 1), 0, 0), None);
+    }
+
+    #[test]
     fn carries_over_split_utf8_sequences() {
         let mut pending = Vec::new();
         // 4-byte emoji (🚀) and 3-byte box-drawing (─) split across chunks
@@ -1100,6 +1141,7 @@ mod tests {
             pid,
             osc_cwd: Arc::new(Mutex::new(None)),
             shell_cmd: "/bin/sh".to_string(),
+            last_size: (24, 80),
         };
         terminate_pty_session(session, true);
     }

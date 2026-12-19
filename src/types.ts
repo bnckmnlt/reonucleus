@@ -123,6 +123,16 @@ export interface AiResponse {
   backend: string;
 }
 
+export interface AiHistoryEntry {
+  id: string;
+  mode: AiMode;
+  prompt: string;
+  response: string;
+  backend: string;
+  elapsed_ms: number;
+  created_at: number;
+}
+
 export interface PtyOutputPayload {
   id: string;
   data: string;

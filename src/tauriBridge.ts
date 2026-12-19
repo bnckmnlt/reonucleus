@@ -1,11 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { normalizeShortcutCombo } from "./shortcuts";
 import { DEFAULT_CONFIG, FONT_FAMILY_OPTIONS, THEME_PRESETS } from "./themes";
 import {
   sanitizeCliCopyTextJs,
   selectionHasAiCliMarkersJs,
 } from "./treeUtils";
 import type {
+  AiHistoryEntry,
   AiMode,
   AiResponse,
   AppConfig,
@@ -23,6 +25,8 @@ export function isTauriRuntime(): boolean {
 
 const PREVIEW_CONFIG_KEY = "warp-term-preview-config";
 const PREVIEW_SESSIONS_KEY = "reonucleus-sessions";
+const PREVIEW_AI_HISTORY_KEY = "reonucleus-ai-history";
+const MAX_PREVIEW_AI_HISTORY = 50;
 
 type OutputListener = (payload: PtyOutputPayload) => void;
 type ExitListener = (payload: PtyExitPayload) => void;
@@ -100,9 +104,11 @@ function sanitizeConfig(raw: Partial<AppConfig> | null | undefined): AppConfig {
     !Array.isArray(base.shortcuts)
   ) {
     for (const [k, v] of Object.entries(base.shortcuts)) {
-      if (typeof k === "string" && typeof v === "string" && v.trim()) {
-        if (k === "sessions" && v.trim().toLowerCase() === "ctrl+o") continue;
-        shortcuts[k] = v.trim();
+      if (typeof k === "string" && typeof v === "string") {
+        const normalized = normalizeShortcutCombo(k, v);
+        if (normalized) {
+          shortcuts[k] = normalized;
+        }
       }
     }
   }
@@ -159,6 +165,25 @@ export async function saveConfig(config: AppConfig): Promise<void> {
   } catch {
     // Ignore storage quota errors in preview mode
   }
+}
+
+export async function exportShortcutsFile(json: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("export_shortcuts_file", { json });
+  }
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "reonucleus-shortcuts.json";
+  link.style.display = "none";
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1000);
+  return "reonucleus-shortcuts.json";
 }
 
 export async function loadSessionsJson(): Promise<string | null> {
@@ -875,4 +900,160 @@ export async function aiQuery(params: {
     elapsed_ms,
     backend: resolved,
   };
+}
+
+const PREVIEW_SECRET_REPLACEMENTS: Array<[RegExp, string]> = [
+  [new RegExp(["\\b", "gh", "p_[A-Za-z0-9]{20,}"].join(""), "g"), "[REDACTED]"],
+  [
+    new RegExp(["\\b", "github_", "pat_[A-Za-z0-9_]{20,}"].join(""), "g"),
+    "[REDACTED]",
+  ],
+  [
+    new RegExp(["\\b", "s", "k-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}"].join(""), "g"),
+    "[REDACTED]",
+  ],
+  [
+    new RegExp(["\\b", "AI", "za[0-9A-Za-z_-]{20,}"].join(""), "g"),
+    "[REDACTED]",
+  ],
+  [
+    new RegExp(
+      [
+        "-----",
+        "BEGIN",
+        " [A-Z ]*",
+        "PRIVATE",
+        " KEY-----[\\s\\S]*?-----END [A-Z ]*",
+        "PRIVATE",
+        " KEY-----",
+      ].join(""),
+      "g"
+    ),
+    "[REDACTED PRIVATE KEY]",
+  ],
+  [/(\bBearer\s+)[A-Za-z0-9._-]{20,}/gi, "$1[REDACTED]"],
+  [
+    /((?:api[_-]?key|token|secret|password)\s*[=:]\s*["']?)[^\s"']{8,}/gi,
+    "$1[REDACTED]",
+  ],
+];
+
+function redactPreviewSecrets(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of PREVIEW_SECRET_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+function sanitizePreviewAiEntry(raw: unknown): AiHistoryEntry | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const item = raw as Partial<AiHistoryEntry>;
+  if (
+    item.mode !== "enhance" &&
+    item.mode !== "cmd" &&
+    item.mode !== "ask"
+  ) {
+    return null;
+  }
+  const prompt =
+    typeof item.prompt === "string"
+      ? Array.from(redactPreviewSecrets(item.prompt.trim())).slice(0, 2000).join("")
+      : "";
+  const response =
+    typeof item.response === "string"
+      ? Array.from(redactPreviewSecrets(item.response)).slice(0, 6000).join("")
+      : "";
+  if (!prompt || !response) return null;
+  const id =
+    typeof item.id === "string" && item.id.trim()
+      ? item.id.trim().slice(0, 64)
+      : `ai-${Date.now().toString(36)}`;
+  const backend =
+    typeof item.backend === "string" && item.backend.trim()
+      ? item.backend.trim().slice(0, 32)
+      : "auto";
+  const elapsed_ms = Number.isFinite(item.elapsed_ms)
+    ? Math.max(0, Math.round(item.elapsed_ms as number))
+    : 0;
+  const created_at = Number.isFinite(item.created_at)
+    ? Math.max(0, Math.round(item.created_at as number))
+    : Date.now();
+  return { id, mode: item.mode, prompt, response, backend, elapsed_ms, created_at };
+}
+
+function readPreviewAiHistory(): AiHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(PREVIEW_AI_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const deduped: AiHistoryEntry[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      const clean = sanitizePreviewAiEntry(item);
+      if (!clean) continue;
+      const key = `${clean.mode}\0${clean.prompt}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(clean);
+      if (deduped.length >= MAX_PREVIEW_AI_HISTORY) break;
+    }
+    return deduped;
+  } catch {
+    return [];
+  }
+}
+
+function writePreviewAiHistory(entries: AiHistoryEntry[]): void {
+  try {
+    localStorage.setItem(PREVIEW_AI_HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore storage quota errors in preview mode
+  }
+}
+
+export async function loadAiHistory(): Promise<AiHistoryEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<AiHistoryEntry[]>("load_ai_history");
+  }
+  return readPreviewAiHistory();
+}
+
+export async function appendAiHistory(
+  entry: AiHistoryEntry
+): Promise<AiHistoryEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<AiHistoryEntry[]>("append_ai_history", { entry });
+  }
+  const clean = sanitizePreviewAiEntry(entry);
+  const existing = readPreviewAiHistory();
+  if (!clean) return existing;
+  const next = [
+    clean,
+    ...existing.filter(
+      (item) =>
+        item.id !== clean.id &&
+        !(item.mode === clean.mode && item.prompt === clean.prompt)
+    ),
+  ].slice(0, MAX_PREVIEW_AI_HISTORY);
+  writePreviewAiHistory(next);
+  return next;
+}
+
+export async function deleteAiHistoryEntry(
+  id?: string | null
+): Promise<AiHistoryEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<AiHistoryEntry[]>("delete_ai_history_entry", {
+      id: id ?? null,
+    });
+  }
+  if (!id) {
+    writePreviewAiHistory([]);
+    return [];
+  }
+  const next = readPreviewAiHistory().filter((item) => item.id !== id);
+  writePreviewAiHistory(next);
+  return next;
 }

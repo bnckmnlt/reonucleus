@@ -4,6 +4,22 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.8] - 2026-12-19
+
+### Added
+- **Unicode 15 Terminal Width Provider & DEC Mode 2026 Synchronized Output**: Added a zero-dependency `IUnicodeVersionProvider` (`src/unicode15.ts`) covering Unicode 15 `Emoji_Presentation=Yes`, `VS16`/`VS15` variation selectors, `ZWJ` clusters, skin-tone modifiers, and Regional Indicator flags alongside `DECRQM` (`CSI ? 2026 $ p`) and DEC Mode `2026` (`\x1b[?2026h`…`\x1b[?2026l`) frame buffering (`32ms` / `256 KB` cap), eliminating emoji cell-width drift (`📎 1` &rarr; `📎 2` instead of `12`) during differential TUI updates in `agy`, `claude`, and `codex`.
+- **Keyboard Shortcuts Import & Export (`Settings → Shortcuts`)**: Added `reonucleus.shortcuts` v1 JSON export and import with native Linux (`zenity` / `~/Downloads` fallback) and Windows (`SaveFileDialog`) save flows, identical TypeScript/Rust modifier and key alias normalization, duplicate conflict warnings, and live accessibility status banners.
+- **Compact Private AI Command Bar History (`Alt+A` / `Ctrl+Shift+H`)**: Added a collapsible **History** drawer to the AI Command Bar with `All`, `Enhance`, `Cmd`, and `Ask` mode filters, one-click recall, single-item delete, **Clear**, and automatic prompt input focus restoration after generation.
+- **Automated Frontend Unit Test Suite**: Added `scripts/test-frontend.mjs` (bundled in-memory with `esbuild` and wired into `npm run check` and CI) covering Unicode 15 cell-width tables, shortcut JSON import/export validation, and TUI formatters.
+
+### Fixed
+- **Active & Hidden CLI Tab Freeze on Typography Changes**: Debounced PTY resize (`60ms`) with deduplicated `last_size` checks in `pty_resize`/`pty_spawn`, deferred hidden-tab metric re-measurement until visible, forced font cell measurement on `document.fonts.ready`, unlocked mouse-wheel scrollback recovery when `Buffer.resize()` reflows wrapped lines above `baseY` inside mouse-tracking CLIs, snapped user typing back to the live prompt without triggering on terminal auto-replies (`CPR`/`DA`/`DSR`/`DECRPM`), and retried `EINTR` cleanly in the PTY reader loop.
+- **Linux Dev Watcher `ENOSPC` Guard**: Excluded `src-tauri/**` from Vite's dev watcher in `vite.config.ts` so `npm run dev` never exhausts Linux `inotify` watchers on `src-tauri/target/`.
+
+### Security
+- **Atomic `0o600` Secret-Redacted AI History (`ai_history.json`)**: Stored separately from `config.json` with `50`-entry and `512 KB` byte-eviction caps (`2,000`-char prompt / `6,000`-char response / `64`-char ID / `32`-char backend), redacting PEM private key blocks, API tokens, Bearer JWTs, and `api_key`/`secret`/`password` assignments before truncation, enforcing `symlink_metadata` rejection across `load_config`, `load_sessions`, and `load_ai_history`, and gating **Run** strictly on `responseMode === "cmd"` even when switching tabs after recalling `Enhance` or `Ask` history.
+- **Hardened Shortcut Profile Import & Export**: Capped shortcut JSON imports at `64 KB`, enforced `Object.hasOwn` prototype-pollution defenses, rejected bare or `Shift`-only character bindings (preventing typing lockouts) and reserved `Ctrl+Alt+Shift+Q` (**Force Quit**), and persisted exported files atomically via `0o600` temp files with symlink rejection.
+
 ## [0.3.7] - 2026-12-18
 
 ### Added
@@ -116,6 +132,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.8]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.4...v0.3.5

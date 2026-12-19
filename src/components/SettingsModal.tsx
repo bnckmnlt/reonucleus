@@ -11,13 +11,17 @@ import {
   RotateCcw,
   Sparkles,
   Type,
+  Upload,
   X,
 } from "lucide-react";
-import { listShells } from "../tauriBridge";
+import { exportShortcutsFile, listShells } from "../tauriBridge";
 import { formatBytesCompact } from "../treeUtils";
 import {
+  buildShortcutsExportJson,
   formatKeyEvent,
   getShortcut,
+  MAX_SHORTCUTS_IMPORT_BYTES,
+  parseShortcutsImportJson,
   type ShortcutActionId,
 } from "../shortcuts";
 import { FONT_FAMILY_OPTIONS, THEME_PRESET_LIST } from "../themes";
@@ -148,10 +152,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const [shortcutIoStatus, setShortcutIoStatus] = useState<{
+    kind: "success" | "error";
+    message: string;
+  } | null>(null);
   const [shells, setShells] = useState<ShellOption[]>([
     { id: "auto", label: "Auto (System Default)", path: "" },
   ]);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const shortcutFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const shortcutConflicts = useMemo(() => {
     const byCombo = new Map<string, Array<{ id: ShortcutActionId; label: string }>>();
@@ -244,7 +253,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (e.key === "Tab" && dialogRef.current) {
       const focusables = Array.from(
         dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
         )
       );
       if (focusables.length === 0) return;
@@ -257,6 +266,68 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         e.preventDefault();
         first.focus();
       }
+    }
+  };
+
+  const handleExportShortcuts = async () => {
+    setShortcutIoStatus(null);
+    try {
+      const json = buildShortcutsExportJson(config, __APP_VERSION__);
+      const target = await exportShortcutsFile(json);
+      if (!target || target.toLowerCase() === "cancelled") {
+        return;
+      }
+      setShortcutIoStatus({
+        kind: "success",
+        message: `Exported shortcuts to ${target}`,
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : String(err ?? "Export failed");
+      if (msg.toLowerCase() === "cancelled") return;
+      setShortcutIoStatus({
+        kind: "error",
+        message: msg,
+      });
+    }
+  };
+
+  const handleImportShortcutsFile = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setShortcutIoStatus(null);
+    try {
+      if (file.size > MAX_SHORTCUTS_IMPORT_BYTES) {
+        setShortcutIoStatus({
+          kind: "error",
+          message: "Shortcuts file exceeds the 64 KB limit.",
+        });
+        return;
+      }
+      const rawText = await file.text();
+      const parsed = parseShortcutsImportJson(rawText);
+      setRecordingId(null);
+      onUpdateConfig({ shortcuts: parsed.overrides });
+      const skippedNote =
+        parsed.skippedCount > 0 ? ` (${parsed.skippedCount} skipped)` : "";
+      setShortcutIoStatus({
+        kind: "success",
+        message: `Imported ${parsed.importedCount} shortcut${
+          parsed.importedCount === 1 ? "" : "s"
+        }${skippedNote}`,
+      });
+    } catch (err) {
+      setShortcutIoStatus({
+        kind: "error",
+        message:
+          err instanceof Error
+            ? err.message
+            : "Could not import shortcuts file.",
+      });
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -885,23 +956,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {section === "shortcuts" && (
               <>
+                <input
+                  ref={shortcutFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  className="sr-only"
+                  onChange={(e) => {
+                    void handleImportShortcutsFile(e);
+                  }}
+                />
+
                 <div className="shortcuts-toolbar">
                   <p className="shortcuts-toolbar-hint">
                     Click any highlighted shortcut to rebind it. Press Esc to cancel.
                   </p>
-                  <button
-                    type="button"
-                    className="shortcuts-reset-btn"
-                    disabled={Object.keys(config.shortcuts ?? {}).length === 0}
-                    onClick={() => {
-                      setRecordingId(null);
-                      onUpdateConfig({ shortcuts: {} });
-                    }}
-                  >
-                    <RotateCcw size={14} aria-hidden="true" />
-                    <span>Reset defaults</span>
-                  </button>
+                  <div className="shortcuts-toolbar-actions">
+                    <button
+                      type="button"
+                      className="shortcuts-io-btn"
+                      onClick={() => shortcutFileInputRef.current?.click()}
+                    >
+                      <Upload size={14} aria-hidden="true" />
+                      <span>Import…</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="shortcuts-io-btn"
+                      onClick={() => {
+                        void handleExportShortcuts();
+                      }}
+                    >
+                      <Download size={14} aria-hidden="true" />
+                      <span>Export</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="shortcuts-reset-btn"
+                      disabled={Object.keys(config.shortcuts ?? {}).length === 0}
+                      onClick={() => {
+                        setRecordingId(null);
+                        setShortcutIoStatus(null);
+                        onUpdateConfig({ shortcuts: {} });
+                      }}
+                    >
+                      <RotateCcw size={14} aria-hidden="true" />
+                      <span>Reset defaults</span>
+                    </button>
+                  </div>
                 </div>
+
+                {shortcutIoStatus && (
+                  <p
+                    className={`shortcuts-io-status${
+                      shortcutIoStatus.kind === "error" ? " is-error" : ""
+                    }`}
+                    role={shortcutIoStatus.kind === "error" ? "alert" : "status"}
+                  >
+                    {shortcutIoStatus.message}
+                  </p>
+                )}
 
                 {SHORTCUT_GROUPS.map((group) => (
                   <div key={group.title} className="setting-group">

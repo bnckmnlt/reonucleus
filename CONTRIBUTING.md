@@ -66,4 +66,4 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-`npm run check` configures `.githooks` idempotently and runs `scripts/check-invariants.mjs` (version/tag parity, Wayland visibility, CSS motion &amp; glass scoping, PowerShell 5.1 safety, dead helper checks, repo leak scanning, and external `kill`/`pkill`/`killall` bans), `tsc --noEmit`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings`.
+`npm run check` configures `.githooks` idempotently and runs `scripts/check-invariants.mjs` (version/tag parity, Wayland visibility, CSS motion &amp; glass scoping, PowerShell 5.1 safety, dead helper checks, repo leak scanning, and external `kill`/`pkill`/`killall` bans), `tsc --noEmit`, `node scripts/test-frontend.mjs`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings`.

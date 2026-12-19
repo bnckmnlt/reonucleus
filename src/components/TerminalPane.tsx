@@ -3,6 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
+import { UNICODE_15_PROVIDER } from "../unicode15";
 import {
   isAiCliLaunchCommand,
   isAiCliTitle,
@@ -120,17 +121,50 @@ function composeSelectionText(entry: RegisteredTerminal): string {
 
 const terminalRegistry = new Map<string, RegisteredTerminal>();
 const pendingWrites = new Map<string, string[]>();
+const syncHoldSince = new Map<string, number>();
 let writeFlushRafId: number | null = null;
+let syncFallbackTimerId: number | null = null;
+const SYNC_MAX_HOLD_MS = 32;
 
 function flushPendingWrites(): void {
   writeFlushRafId = null;
-  for (const [id, chunks] of pendingWrites) {
-    const entry = terminalRegistry.get(id);
-    if (entry && chunks.length > 0) {
-      entry.term.write(chunks.length === 1 ? chunks[0] : chunks.join(""));
-    }
+  if (syncFallbackTimerId !== null) {
+    window.clearTimeout(syncFallbackTimerId);
+    syncFallbackTimerId = null;
   }
-  pendingWrites.clear();
+  let minRemainMs: number | null = null;
+  for (const [id, chunks] of Array.from(pendingWrites.entries())) {
+    if (chunks.length === 0) {
+      pendingWrites.delete(id);
+      syncHoldSince.delete(id);
+      continue;
+    }
+    const combined = chunks.length === 1 ? chunks[0] : chunks.join("");
+    // Hold open DEC Mode 2026 synchronized frames briefly so TUIs update atomically without tearing.
+    const lastBegin = combined.lastIndexOf("\x1b[?2026h");
+    const lastEnd = combined.lastIndexOf("\x1b[?2026l");
+    const syncOpen = lastBegin !== -1 && lastBegin > lastEnd;
+    if (syncOpen) {
+      const now = performance.now();
+      const started = syncHoldSince.get(id) ?? now;
+      if (!syncHoldSince.has(id)) {
+        syncHoldSince.set(id, now);
+      }
+      const elapsed = now - started;
+      if (elapsed < SYNC_MAX_HOLD_MS && combined.length < 262_144) {
+        pendingWrites.set(id, [combined]);
+        const remain = Math.max(1, Math.ceil(SYNC_MAX_HOLD_MS - elapsed));
+        minRemainMs = minRemainMs === null ? remain : Math.min(minRemainMs, remain);
+        continue;
+      }
+    }
+    pendingWrites.delete(id);
+    syncHoldSince.delete(id);
+    terminalRegistry.get(id)?.term.write(combined);
+  }
+  if (minRemainMs !== null) {
+    syncFallbackTimerId = window.setTimeout(flushPendingWrites, minRemainMs);
+  }
 }
 
 export function searchTerminal(
@@ -234,6 +268,7 @@ export async function restartTerminalPane(
   cwd?: string | null
 ): Promise<void> {
   pendingWrites.delete(id);
+  syncHoldSince.delete(id);
   const entry = terminalRegistry.get(id);
   if (!entry) return;
   clearRetainedSelection(entry.sel);
@@ -452,6 +487,12 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const spawnedRef = useRef(false);
   const lastSizeRef = useRef<{ rows: number; cols: number }>({ rows: 0, cols: 0 });
+  const appliedTypoRef = useRef<{
+    fontSize: number;
+    fontFamily: string;
+    padding: number;
+  } | null>(null);
+  const ptyResizeTimerRef = useRef<number | null>(null);
   const lineBufferRef = useRef("");
   const onFocusRef = useRef(onFocus);
   const onCommandEnteredRef = useRef(onCommandEntered);
@@ -471,21 +512,41 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     const presetTheme =
       THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
+    const initialFontFamily = resolveTerminalFontFamily(config.font_family);
+    appliedTypoRef.current = {
+      fontSize: config.font_size,
+      fontFamily: initialFontFamily,
+      padding: config.padding,
+    };
 
     const term = new Terminal({
+      allowProposedApi: true,
       allowTransparency: true,
       minimumContrastRatio: 4.5,
       cursorBlink: true,
       cursorStyle: config.cursor_style,
       cursorInactiveStyle: "none",
       fontSize: config.font_size,
-      fontFamily: resolveTerminalFontFamily(config.font_family),
+      fontFamily: initialFontFamily,
       lineHeight: 1.24,
       letterSpacing: 0,
       scrollback: 5000,
       macOptionIsMeta: true,
       theme: presetTheme,
     });
+    term.unicode.register(UNICODE_15_PROVIDER);
+    term.unicode.activeVersion = "15";
+
+    const decrqmDisposable = term.parser.registerCsiHandler(
+      { prefix: "?", intermediates: "$", final: "p" },
+      (params) => {
+        if (params[0] === 2026) {
+          void ptyWrite(paneId, "\x1b[?2026;2$y");
+          return true;
+        }
+        return false;
+      }
+    );
 
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -574,6 +635,10 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         lastSizeRef.current.rows !== rows ||
         lastSizeRef.current.cols !== cols
       ) {
+        if (ptyResizeTimerRef.current !== null) {
+          window.clearTimeout(ptyResizeTimerRef.current);
+          ptyResizeTimerRef.current = null;
+        }
         lastSizeRef.current = { rows, cols };
         void ptyResize(paneId, rows, cols);
       }
@@ -992,7 +1057,8 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         term.buffer.active.type === "normal" &&
         term.buffer.active.baseY > 0 &&
         term.modes.mouseTrackingMode !== "none" &&
-        term.hasSelection()
+        (term.hasSelection() ||
+          term.buffer.active.viewportY < term.buffer.active.baseY)
       ) {
         e.preventDefault();
         e.stopPropagation();
@@ -1050,6 +1116,22 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     };
 
     const dataDisposable = term.onData((data) => {
+      const isAutoReply =
+        data === "\x1b[I" ||
+        data === "\x1b[O" ||
+        /^\x1b\[(?:\??\d+;\d+R|[?>][\d;]*c|\??\d+n|\??[\d;]+\$y|<\d+;\d+;\d+[Mm])/.test(
+          data
+        ) ||
+        data.startsWith("\x1b[M") ||
+        data.startsWith("\x1b]") ||
+        data.startsWith("\x1bP");
+      if (
+        !isAutoReply &&
+        term.buffer.active.type === "normal" &&
+        term.buffer.active.viewportY < term.buffer.active.baseY
+      ) {
+        term.scrollToBottom();
+      }
       void ptyWrite(paneId, data);
 
       if (!data.startsWith("\x1b")) {
@@ -1097,6 +1179,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       if (resizeRafId !== null) {
         window.cancelAnimationFrame(resizeRafId);
       }
+      if (ptyResizeTimerRef.current !== null) {
+        window.clearTimeout(ptyResizeTimerRef.current);
+        ptyResizeTimerRef.current = null;
+      }
+      appliedTypoRef.current = null;
       stopEdgeScrollTimer();
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste, true);
@@ -1110,9 +1197,11 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       textarea?.removeEventListener("focus", handleTextareaFocus);
       selDisposable.dispose();
       titleDisposable.dispose();
+      decrqmDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
       pendingWrites.delete(paneId);
+      syncHoldSince.delete(paneId);
       terminalRegistry.delete(paneId);
       term.dispose();
       spawnedRef.current = false;
@@ -1128,33 +1217,127 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     const presetTheme =
       THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
     entry.term.options.theme = presetTheme;
-    entry.term.options.fontSize = config.font_size;
-    entry.term.options.fontFamily = resolveTerminalFontFamily(config.font_family);
     entry.term.options.cursorStyle = config.cursor_style;
 
-    if (isVisible && host && host.clientWidth >= 20 && host.clientHeight >= 20) {
-      const id = window.requestAnimationFrame(() => {
+    if (!isVisible || !host || host.clientWidth < 20 || host.clientHeight < 20) {
+      return;
+    }
+
+    const prevTypo = appliedTypoRef.current;
+    const resolvedFont = resolveTerminalFontFamily(config.font_family);
+    const typoChanged =
+      !prevTypo ||
+      prevTypo.fontSize !== config.font_size ||
+      prevTypo.fontFamily !== resolvedFont ||
+      prevTypo.padding !== config.padding;
+
+    const buf = entry.term.buffer.active;
+    const stickToBottom = buf.viewportY >= buf.baseY || isTerminalTui(paneId);
+
+    const remeasureCharSize = () => {
+      (
+        entry.term as unknown as {
+          _core?: { _charSizeService?: { measure?: () => void } };
+        }
+      )._core?._charSizeService?.measure?.();
+    };
+
+    const schedulePtyResize = (
+      rows: number,
+      cols: number,
+      debounce: boolean
+    ) => {
+      if (ptyResizeTimerRef.current !== null) {
+        window.clearTimeout(ptyResizeTimerRef.current);
+        ptyResizeTimerRef.current = null;
+      }
+      if (debounce) {
+        ptyResizeTimerRef.current = window.setTimeout(() => {
+          ptyResizeTimerRef.current = null;
+          void ptyResize(paneId, rows, cols);
+        }, 60);
+      } else {
+        void ptyResize(paneId, rows, cols);
+      }
+    };
+
+    if (typoChanged) {
+      appliedTypoRef.current = {
+        fontSize: config.font_size,
+        fontFamily: resolvedFont,
+        padding: config.padding,
+      };
+      clearRetainedSelection(entry.sel);
+      entry.term.clearSelection();
+      entry.term.options.fontSize = config.font_size;
+      entry.term.options.fontFamily = resolvedFont;
+      remeasureCharSize();
+    }
+
+    let cancelled = false;
+    const id = window.requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        entry.fit.fit();
+        if (typoChanged || stickToBottom) {
+          if (stickToBottom) {
+            entry.term.scrollToBottom();
+          }
+          entry.term.refresh(0, Math.max(0, entry.term.rows - 1));
+        }
+        const rows = Math.max(2, entry.term.rows);
+        const cols = Math.max(10, entry.term.cols);
+        if (!spawnedRef.current) {
+          spawnedRef.current = true;
+          lastSizeRef.current = { rows, cols };
+          void ptySpawn(paneId, rows, cols, config.shell, initialCwdRef.current);
+        } else if (
+          lastSizeRef.current.rows !== rows ||
+          lastSizeRef.current.cols !== cols
+        ) {
+          lastSizeRef.current = { rows, cols };
+          schedulePtyResize(rows, cols, typoChanged);
+        }
+      } catch {
+        // Ignore transient layout measurements
+      }
+    });
+
+    if (typoChanged && typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (cancelled) return;
+        if (!host.isConnected || host.clientWidth < 20 || host.clientHeight < 20) {
+          return;
+        }
         try {
+          remeasureCharSize();
           entry.fit.fit();
+          const stickNow =
+            entry.term.buffer.active.viewportY >= entry.term.buffer.active.baseY ||
+            isTerminalTui(paneId);
+          if (stickNow) {
+            entry.term.scrollToBottom();
+          }
+          entry.term.refresh(0, Math.max(0, entry.term.rows - 1));
           const rows = Math.max(2, entry.term.rows);
           const cols = Math.max(10, entry.term.cols);
-          if (!spawnedRef.current) {
-            spawnedRef.current = true;
-            lastSizeRef.current = { rows, cols };
-            void ptySpawn(paneId, rows, cols, config.shell, initialCwdRef.current);
-          } else if (
-            lastSizeRef.current.rows !== rows ||
-            lastSizeRef.current.cols !== cols
+          if (
+            spawnedRef.current &&
+            (lastSizeRef.current.rows !== rows || lastSizeRef.current.cols !== cols)
           ) {
             lastSizeRef.current = { rows, cols };
-            void ptyResize(paneId, rows, cols);
+            schedulePtyResize(rows, cols, true);
           }
         } catch {
           // Ignore transient layout measurements
         }
       });
-      return () => window.cancelAnimationFrame(id);
     }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(id);
+    };
   }, [
     paneId,
     config.preset,

@@ -4,14 +4,21 @@ import {
   Check,
   Copy,
   CornerDownLeft,
+  History,
   Loader2,
   Play,
   Sparkles,
   TerminalSquare,
   X,
 } from "lucide-react";
-import { aiQuery, copyTextToClipboard } from "../tauriBridge";
-import type { AiBackendId, AiMode, AiResponse } from "../types";
+import {
+  aiQuery,
+  appendAiHistory,
+  copyTextToClipboard,
+  deleteAiHistoryEntry,
+  loadAiHistory,
+} from "../tauriBridge";
+import type { AiBackendId, AiHistoryEntry, AiMode, AiResponse } from "../types";
 import { Select } from "./Select";
 
 const AI_BACKEND_OPTIONS = [
@@ -54,6 +61,29 @@ const MODE_TABS: Array<{
   },
 ];
 
+const HISTORY_FILTERS: Array<{ id: "all" | AiMode; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "enhance", label: "Enhance" },
+  { id: "cmd", label: "Cmd" },
+  { id: "ask", label: "Ask" },
+];
+
+const MODE_BADGE_LABEL: Record<AiMode, string> = {
+  enhance: "Enhance",
+  cmd: "Cmd",
+  ask: "Ask",
+};
+
+function formatRelativeAge(createdAt: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - createdAt) / 1000));
+  if (diffSec < 60) return "just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  return `${Math.floor(diffHr / 24)}d`;
+}
+
 export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   backend,
   ollamaModel,
@@ -70,15 +100,29 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   const [loading, setLoading] = useState(false);
   const [liveMs, setLiveMs] = useState(0);
   const [response, setResponse] = useState<AiResponse | null>(null);
+  const [responseMode, setResponseMode] = useState<AiMode | null>(null);
   const [copied, setCopied] = useState(false);
+  const [history, setHistory] = useState<AiHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilter, setHistoryFilter] = useState<"all" | AiMode>("all");
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const requestIdRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     inputRef.current?.focus();
+    void loadAiHistory()
+      .then((entries) => {
+        if (mountedRef.current) {
+          setHistory(entries);
+        }
+      })
+      .catch(() => {});
     return () => {
+      mountedRef.current = false;
       requestIdRef.current += 1;
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
@@ -133,6 +177,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     const reqId = requestIdRef.current + 1;
     requestIdRef.current = reqId;
     setValidationError(null);
+    setResponseMode(null);
     setLoading(true);
     setLiveMs(0);
     setCopied(false);
@@ -146,8 +191,28 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       });
       if (requestIdRef.current !== reqId) return;
       setResponse(res);
+      setResponseMode(res.is_error ? null : mode);
+      if (!res.is_error) {
+        const entry: AiHistoryEntry = {
+          id: `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          mode,
+          prompt: trimmed,
+          response: res.text,
+          backend: res.backend,
+          elapsed_ms: res.elapsed_ms,
+          created_at: Date.now(),
+        };
+        void appendAiHistory(entry)
+          .then((updated) => {
+            if (mountedRef.current) {
+              setHistory(updated);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       if (requestIdRef.current !== reqId) return;
+      setResponseMode(null);
       setResponse({
         text:
           err instanceof Error
@@ -160,6 +225,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     } finally {
       if (requestIdRef.current === reqId) {
         setLoading(false);
+        if (document.activeElement === document.body) {
+          inputRef.current?.focus();
+        }
       }
     }
   };
@@ -186,8 +254,25 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       e.preventDefault();
       e.stopPropagation();
       onClose();
+      return;
+    }
+    if (
+      e.ctrlKey &&
+      e.shiftKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === "h"
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      setHistoryOpen((prev) => !prev);
     }
   };
+
+  const filteredHistory =
+    historyFilter === "all"
+      ? history
+      : history.filter((item) => item.mode === historyFilter);
 
   const formatElapsed = (ms: number) =>
     ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : `${ms} ms`;
@@ -226,6 +311,21 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
           </div>
 
           <div className="ai-bar-controls">
+            <button
+              type="button"
+              className={`ai-history-btn${historyOpen ? " is-active" : ""}`}
+              aria-expanded={historyOpen}
+              aria-controls="ai-history-panel"
+              title="AI History (Ctrl+Shift+H)"
+              onClick={() => setHistoryOpen((prev) => !prev)}
+            >
+              <History size={14} aria-hidden="true" />
+              <span>History</span>
+              {history.length > 0 && (
+                <span className="ai-history-count">{history.length}</span>
+              )}
+            </button>
+
             <Select
               id="ai-bar-backend"
               value={backend}
@@ -312,6 +412,121 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
           )}
         </form>
 
+        {historyOpen && (
+          <div
+            id="ai-history-panel"
+            className="ai-history-panel"
+            role="region"
+            aria-label="AI History"
+          >
+            <div className="ai-history-header">
+              <div
+                className="ai-history-filters"
+                role="group"
+                aria-label="Filter AI history by mode"
+              >
+                {HISTORY_FILTERS.map((f) => {
+                  const active = historyFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`ai-history-filter-pill${
+                        active ? " is-active" : ""
+                      }`}
+                      aria-pressed={active}
+                      onClick={() => setHistoryFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                className="ai-history-clear-btn"
+                disabled={history.length === 0}
+                onClick={() => {
+                  void deleteAiHistoryEntry(null)
+                    .then((updated) => {
+                      if (mountedRef.current) {
+                        setHistory(updated);
+                      }
+                    })
+                    .catch(() => {});
+                }}
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="ai-history-list">
+              {filteredHistory.length === 0 ? (
+                <p className="ai-history-empty">
+                  No saved AI prompts, commands, or answers yet.
+                </p>
+              ) : (
+                filteredHistory.map((item) => (
+                  <div key={item.id} className="ai-history-item">
+                    <button
+                      type="button"
+                      className="ai-history-item-main"
+                      onClick={() => {
+                        setMode(item.mode);
+                        setPrompt(item.prompt);
+                        setResponse({
+                          text: item.response,
+                          is_error: false,
+                          elapsed_ms: item.elapsed_ms,
+                          backend: item.backend,
+                        });
+                        setResponseMode(item.mode);
+                        setHistoryOpen(false);
+                        setValidationError(null);
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      <span className={`ai-history-badge is-${item.mode}`}>
+                        {MODE_BADGE_LABEL[item.mode]}
+                      </span>
+                      <span className="ai-history-item-copy">
+                        <span className="ai-history-item-prompt">
+                          {item.prompt}
+                        </span>
+                        <span className="ai-history-item-preview">
+                          {item.response.replace(/\s+/g, " ").trim()}
+                        </span>
+                      </span>
+                      <span className="ai-history-item-age">
+                        {formatRelativeAge(item.created_at)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-history-delete"
+                      aria-label="Delete history entry"
+                      title="Delete entry"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void deleteAiHistoryEntry(item.id)
+                          .then((updated) => {
+                            if (mountedRef.current) {
+                              setHistory(updated);
+                            }
+                          })
+                          .catch(() => {});
+                      }}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {response && (
           <div
             className={`ai-result-panel${
@@ -366,7 +581,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                     <TerminalSquare size={15} aria-hidden="true" />
                     <span>Insert</span>
                   </button>
-                  {mode === "cmd" && (
+                  {mode === "cmd" && responseMode === "cmd" && (
                     <button
                       type="button"
                       className="primary-pill-btn"

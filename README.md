@@ -5,7 +5,7 @@
 <h3 align="center">Compact Cross-Platform Rust + Tauri v2 Smart Terminal</h3>
 
 <p align="center">
-  A fast (~5.2 MB) native terminal with nested binary-split tiling, <strong>ui-sdk.dev &times; Warp</strong> glassmorphic UI, full-scrollback search, subscription-free local AI (<code>ollama</code> + <code>qwen3:1.7b</code>), and SHA-256 verified self-updates across <strong>Linux</strong> and <strong>Windows</strong>.
+  A fast (~5.3 MB) native terminal with nested binary-split tiling, <strong>ui-sdk.dev &times; Warp</strong> glassmorphic UI, full-scrollback search, subscription-free local AI (<code>ollama</code> + <code>qwen3:1.7b</code>), and SHA-256 verified self-updates across <strong>Linux</strong> and <strong>Windows</strong>.
 </p>
 
 <p align="center">
@@ -23,17 +23,17 @@
 
 Modern developer workflows bounce constantly between nested splits, long AI coding CLI sessions (`agy`, `claude`, `codex`), fuzzy directory jumps, and quick shell prompts—yet most terminals force a trade-off between heavyweight Electron apps or bare-bones emulators that need manual tmux/Zellij wiring on Linux and break on Windows.
 
-**Reonucleus** ships as a single portable ~5.2 MB native binary with zero Electron bloat, pairing Rust PTY speed with first-class cross-platform overlays and local AI out of the box:
+**Reonucleus** ships as a single portable ~5.3 MB native binary with zero Electron bloat, pairing Rust PTY speed with first-class cross-platform overlays and local AI out of the box:
 
 | Capability | How Reonucleus Handles It |
 | --- | --- |
 | **Native Rust + ConPTY / Unix PTY Engine** | Built on `portable-pty` + OS-native WebViews (WebKitGTK / WebView2) with an adaptive zero-latency output coalescer (`0ms` immediate flush for `<1 KB` interactive echoes, `3ms` / `64 KB` burst batching) and clean process-tree reaping (`killpg` `SIGHUP` / `taskkill /T /F`). |
 | **Nested Binary-Split Tiling &amp; Persistent Workspaces** | True Zellij/Omakub-style nested splits (`Alt+N` / `Alt+Shift+N`, `Ctrl+P` Pane &amp; `Ctrl+Shift+T` Tab chord modes), borderless tabs, a resizable (`Ctrl+Scroll`) &amp; 4-corner-pinnable floating scratchpad (`Alt+F`), and renameable persistent workspaces (`Ctrl+Shift+O`) with per-pane directory recovery. |
 | **Instant Overlays &amp; Full-Scrollback Search** | `Ctrl+Shift+F` searches the entire 5,000-line scrollback buffer with regex &amp; case toggles without clashing with `Ctrl+F` in CLIs; `Ctrl+R` (history), `Alt+Z` (`zoxide`), `Alt+C` (bounded `$HOME` dirs), and `Ctrl+T` (files) all render inside Reonucleus&apos;s own floating UI on both Linux and Windows. |
-| **Subscription-Free Local AI Command Bar (`Alt+A`)** | **Enhance Prompt**, **Suggest Cmd**, and **Ask AI** run locally by default on `ollama` (`qwen3:1.7b` fast reasoning model)—no API key or subscription required—with optional `agy`, `claude`, and `auto` backends, sanitized bracketed-paste **Insert**, and `Suggest Cmd`-guarded **Run**. |
+| **Subscription-Free Local AI Command Bar (`Alt+A`)** | **Enhance Prompt**, **Suggest Cmd**, and **Ask AI** run locally by default on `ollama` (`qwen3:1.7b` fast reasoning model)—no API key or subscription required—with optional `agy`, `claude`, and `auto` backends, a compact `0o600` secret-redacted **History** drawer (`Ctrl+Shift+H`), sanitized bracketed-paste **Insert**, and `Suggest Cmd`-guarded **Run**. |
 | **Headless Tool Setup &amp; Live TUI Monitor** | Automatically detects and installs `ollama` + `qwen3:1.7b` (no desktop wizard popups), `starship`, `zoxide`, `fzf`, and optional `claude` silently in the background across Linux and Windows PowerShell 5.1+, with a minimizable live TUI monitor, Cancel support, and FIPS 180-4 SHA-256 verified IPv4 OCI &amp; GitHub archive downloads. |
-| **AI-CLI Native Ergonomics &amp; Image Paste** | Context-aware AI CLI copy sanitization (strips `│`/`┃` TUI borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, rules, and outer padding inside `agy`, `claude`, `codex`, etc., while keeping plain shell and `vim`/`nano` copies verbatim), deadlock-free Wayland/X11/Windows clipboard bridge, continuous drag-scroll selection retention, Ubuntu-style right-click menu, and native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V`) &amp; file drag-and-drop. |
-| **ui-sdk.dev &times; Warp Design System** | Translucent Glass vs. Solid mode, 8 WCAG AA–contrasted theme presets (`Obsidian Glass`, `Nordic Frost`, `Cyber Dusk`, `Solid Graphite`, `Daylight Paper`, `Cloudy Mist`, `One Dark`, `Retro CRT`), Nerd Font selector, rebindable shortcuts with conflict detection, and emergency recovery (`Ctrl+Alt+Shift+Q`). |
+| **AI-CLI Native Ergonomics &amp; Image Paste** | Unicode 15 emoji/VS16/ZWJ width tables + DEC Mode `2026` synchronized frame buffering (smooth differential TUI updates like `📎 1` &rarr; `📎 2` with live typography resize safety), context-aware AI CLI copy sanitization (strips `│`/`┃` TUI borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, rules, and outer padding inside `agy`, `claude`, `codex`, etc., while keeping plain shell and `vim`/`nano` copies verbatim), deadlock-free Wayland/X11/Windows clipboard bridge, continuous drag-scroll selection retention, Ubuntu-style right-click menu, and native clipboard image paste (`Ctrl+V` / `Ctrl+Shift+V`) &amp; file drag-and-drop. |
+| **ui-sdk.dev &times; Warp Design System** | Translucent Glass vs. Solid mode, 8 WCAG AA–contrasted theme presets (`Obsidian Glass`, `Nordic Frost`, `Cyber Dusk`, `Solid Graphite`, `Daylight Paper`, `Cloudy Mist`, `One Dark`, `Retro CRT`), Nerd Font selector, rebindable shortcuts with conflict detection &amp; JSON import/export, and emergency recovery (`Ctrl+Alt+Shift+Q`). |
 | **FIPS 180-4 SHA-256 Self-Updater** | Manual **Check for Updates** and optional **Automatic updates** in **Settings &rarr; About** verify official GitHub Release SHA-256 digests and ELF/PE headers before atomically staging the updated binary on disk—applying on next launch or via terminal-only **Relaunch Terminal** (`v0.3.6+`). |
 
 ---
@@ -69,13 +69,13 @@ Reonucleus supports both zero-subscription local inference and existing develope
 ```text
 React 18 + TypeScript Desktop UI (Vite 6 + @xterm/xterm 5.5 + FitAddon + SearchAddon)
   ├── Frameless Shell & Split Layout     (src/App.tsx, src/treeUtils.ts, src/themes.ts, src/shortcuts.ts)
-  ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx — on-demand drag-scroll & TUI selection)
+  ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx, src/unicode15.ts — Unicode 15, Mode 2026 & TUI selection)
   ├── Floating Navigation & AI Overlays  (QuickOverlay.tsx, AiCommandBar.tsx, TerminalContextMenu.tsx, Select.tsx)
   ├── Lazy-Loaded Desktop Modals & Guard (SettingsModal.tsx, OnboardingModal.tsx, ErrorBoundary.tsx)
   └── Typed Dual-Runtime IPC Bridge      (src/tauriBridge.ts — Tauri v2 invoke/listen + browser preview fallback)
         │
         ▼
-Tauri v2 Native Rust Core (src-tauri/src/ — ~5.2 MB LTO-stripped release binary)
+Tauri v2 Native Rust Core (src-tauri/src/ — ~5.3 MB LTO-stripped release binary)
   ├── main.rs         (Tauri v2 command router, Linux --set-default/--restore-default flags, .old cleanup)
   ├── pty.rs          (portable-pty Unix PTY / Windows ConPTY, 0ms/3ms coalescer, guarded killpg/taskkill, pty_copy_text)
   ├── ai.rs           (Local Ollama HTTP/CLI + agy/claude backends, prompt modes & model validation)
@@ -83,7 +83,7 @@ Tauri v2 Native Rust Core (src-tauri/src/ — ~5.2 MB LTO-stripped release binar
   ├── installer.rs    (Headless Linux & PowerShell 5.1+ installer, TUI events, SHA-256 IPv4 OCI & GitHub archive verifier)
   ├── updater.rs      (Pure-Rust FIPS 180-4 SHA-256 verifier, ELF/PE header guard, atomic swap & terminal-only relaunch)
   ├── history.rs      (2 MB tail-safe Bash/Zsh/PSReadLine history, zoxide, bounded 1.8s / 2,500-dir $HOME walker)
-  ├── config.rs       (Atomic 0o600 config.json & sessions.json persistence, field/shell allowlists, default migrations)
+  ├── config.rs       (Atomic 0o600 config.json, sessions.json & secret-redacted ai_history.json, shortcut JSON export, allowlists)
   └── proc_util.rs    (Off-thread timeout-guarded subprocess runner with capped pipes & CREATE_NO_WINDOW)
 ```
 
@@ -138,14 +138,14 @@ npm run install:local
 | --- | --- |
 | `npm run dev` | Start Vite frontend development preview server on port `1420` |
 | `npm run build` | Type-check (`tsc --noEmit`) and build production frontend bundle into `dist/` |
-| `npm run check` | Auto-configure `.githooks` and run repo/security invariants, `tsc --noEmit`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` |
+| `npm run check` | Auto-configure `.githooks` and run repo/security invariants, `tsc --noEmit`, `node scripts/test-frontend.mjs`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` |
 | `npm run install:local` | Build frontend + LTO Rust release binary and atomically swap `~/.local/bin/reonucleus` |
 
 ---
 
 ## Keyboard Shortcuts
 
-*(All major shortcuts can be customized with live conflict detection in `Alt+,` &rarr; **Shortcuts**.)*
+*(All major shortcuts can be customized with live conflict detection and JSON import/export in `Alt+,` &rarr; **Shortcuts**.)*
 
 | Shortcut | Action |
 | --- | --- |
@@ -159,7 +159,7 @@ npm run install:local
 | `Alt+F` | Toggle floating scratchpad (`Ctrl+Scroll` resize, 4-corner pin) |
 | `Ctrl+Shift+O` | Workspaces &amp; Sessions switcher (with inline rename &amp; cwd recovery) |
 | `Ctrl+G` | Toggle **Lock Mode** (forward all keys directly to TUI apps) |
-| `Alt+A` | AI Command Bar (**Enhance Prompt** / **Suggest Cmd** / **Ask AI**) |
+| `Alt+A` (`Ctrl+Shift+H` inside bar) | AI Command Bar (**Enhance Prompt** / **Suggest Cmd** / **Ask AI**) &amp; private **AI History** drawer |
 | `Ctrl+R` | Fuzzy command history (Bash, Zsh, PowerShell PSReadLine) |
 | `Alt+Z` / `Alt+C` | Recent directories (`zoxide`) / Browse directories under `$HOME` |
 | `Ctrl+T` | Fuzzy file path picker |
@@ -176,5 +176,5 @@ npm run install:local
 - **[Brand &amp; Design System Guidelines](./docs/BRAND_GUIDELINES.md)** — Split Nucleus vector lockups (`.design/logo/`), `ui-sdk.dev × Warp` semantic color tokens, 8 WCAG AA themes, and typography scale.
 - **[Security Policy](./SECURITY.md)** — Tauri CSP, bracketed-paste sanitization, owner-only file &amp; cache isolation, SHA-256 self-update verification, and vulnerability reporting.
 - **[Contributing Guide](./CONTRIBUTING.md)** — Linux &amp; Windows setup, cross-platform `#[cfg]` and UI performance rules, and pre-PR checks (`npm run check`).
-- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.7`).
+- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.8`).
 - **[License](./LICENSE)** — Released under the MIT License.

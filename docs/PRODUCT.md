@@ -1,6 +1,6 @@
 # Reonucleus Product Overview &amp; Usage Guide
 
-**Reonucleus** is a compact (~5.2 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5**.
+**Reonucleus** is a compact (~5.3 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5**.
 
 It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling with a Warp-inspired translucent ambient interface (`ui-sdk.dev × Warp`), native AI-CLI interoperability (`agy`, `claude`, `codex`), subscription-free local AI assistance (`ollama` + `qwen3:1.7b`), and cryptographically verified in-app updates.
 
@@ -77,7 +77,8 @@ Open the command bar anytime (or send selected terminal text directly into it vi
 3. **Ask AI** — Explains errors, flags, logs, or architecture questions inline.
 
 - **Insert (Safe Bracketed Paste)**: Strips `\x1b[201~` / `\x9b201~` escape terminators and bare `\r` newlines so inserted text lands safely in your prompt for review before you press `Enter`.
-- **Run (`Suggest Cmd` only)**: Restricted exclusively to `Suggest Cmd` responses so prose explanations or enhanced prompts are never executed as shell commands.
+- **Run (`Suggest Cmd` only)**: Restricted exclusively to responses generated in `Suggest Cmd` mode (`responseMode === "cmd"`), even if you switch mode tabs while reviewing a recalled `Enhance Prompt` or `Ask AI` item, so prose explanations or enhanced prompts are never executed as shell commands.
+- **Compact Private AI History (`Ctrl+Shift+H`)**: Toggle the **History** drawer inside the AI Command Bar to filter recent generations (`All`, `Enhance`, `Cmd`, `Ask`), recall any entry in one click, delete individual items, or **Clear** all history. Stored separately in `ai_history.json` (`0o600` atomic writes, capped at `50` entries and `512 KB`, with automatic secret redaction before truncation).
 
 ### Headless CLI Tool Setup &amp; Live TUI Monitor
 On first launch—or anytime from **Settings (`Alt+,`) → About → Run Tool Setup**—Reonucleus detects and installs optional companion tools silently in the background with zero interactive desktop wizard popups:
@@ -92,6 +93,7 @@ On first launch—or anytime from **Settings (`Alt+,`) → About → Run Tool Se
 
 Reonucleus is tested specifically for daily workflows inside terminal coding agents (`agy`, `claude`, `codex`):
 
+- **Smooth Differential TUI Updates &amp; Live Typography Resize Safety**: Ships a custom Unicode 15 cell-width provider (`Emoji_Presentation=Yes`, `VS16`/`VS15`, `ZWJ` clusters, skin tones, and Regional Indicator flags) plus DEC Mode `2026` (`\x1b[?2026h`…`\x1b[?2026l`) synchronized frame buffering (`32ms` / `256 KB` cap) and `DECRQM` support so status badges like `📎 1 image(s)` &rarr; `📎 2 image(s)` update cleanly in place without cell drift (`12`). Changing terminal font family, size, or line height while an Ink/TUI CLI is active (or in a background tab) debounces PTY `SIGWINCH`, re-measures glyphs cleanly, and preserves scrollback navigation without freezing the prompt.
 - **Context-Aware AI CLI Copy Sanitization vs. Verbatim Terminal Copy**: When copying inside AI CLIs (`agy`, `claude`, `codex`, `gemini`, `aider`, `goose`, `opencode`, `qwen`, `cline`), Reonucleus automatically strips TUI chrome—outer `│`/`┃` box borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, full-width horizontal rules, and leading/trailing padding—while preserving fenced ```` ``` ```` code-block indentation. Copying from plain shells or editors (`vim`, `nano`) remains 100% verbatim.
 - **Drag-Scroll &amp; TUI Selection Retention**: Highlight text smoothly across scrollback boundaries and retain selections even inside mouse-tracking TUIs.
 - **Deadlock-Free Copy/Paste Across All Pairs**: Supports terminal&rarr;terminal, terminal&rarr;CLI, CLI&rarr;terminal, and CLI&rarr;CLI copy/paste cleanly on Wayland, X11, and Windows without clipboard stalls.
@@ -107,7 +109,7 @@ Open **Settings (`Alt+,`)** (rendered as a solid, high-legibility overlay indepe
 - **Surfaces &amp; Opacity**: Switch between **Translucent Glass** (Warp-style soft radial ambient glow + glass floating overlays) and **Solid** mode, plus fine-grained window opacity, floating panel opacity, and corner radius sliders.
 - **8 Curated Theme Presets**: `Obsidian Glass`, `Nordic Frost`, `Cyber Dusk`, `Solid Graphite`, `Daylight Paper`, `Cloudy Mist`, `One Dark`, and `Retro CRT`—all enforcing WCAG AA terminal TUI contrast (`minimumContrastRatio: 4.5`) so editors like `nano` and `vim` stay crisp even on light themes.
 - **Typography**: `16px` readable UI controls paired with a **Nerd Font–compatible terminal font selector** (`JetBrainsMono`, `FiraCode`, `CaskaydiaCove`, `GeistMono`, `MesloLGS`, `Hack`) and animated underline/bar/block cursor styles.
-- **Rebindable Shortcuts**: Click any binding in **Settings → Shortcuts** to assign a new key combo; duplicate bindings surface live conflict warnings immediately.
+- **Rebindable Shortcuts &amp; Portable JSON Import/Export**: Click any binding in **Settings → Shortcuts** to assign a new key combo with live duplicate conflict warnings, or **Export** / **Import** validated `reonucleus.shortcuts` v1 JSON profiles across Linux and Windows machines (capped at `64 KB`, rejecting bare/`Shift`-only typing-lockout keys and reserved `Ctrl+Alt+Shift+Q`).
 
 ---
 
