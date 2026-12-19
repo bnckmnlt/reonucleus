@@ -406,3 +406,24 @@ export function sanitizeCliCopyTextJs(raw: string): string {
   while (out.length > 0 && out[out.length - 1] === "") out.pop();
   return out.join("\n").trim();
 }
+
+const SYNC_START = "\x1b[?2026h";
+const SYNC_END = "\x1b[?2026l";
+const SYNC_TAIL_LEN = SYNC_START.length - 1;
+
+export function scanSyncOutputState(
+  prevTail: string,
+  chunk: string,
+  inSync: boolean
+): { inSync: boolean; nextTail: string } {
+  const combined = prevTail + chunk;
+  const lastBegin = combined.lastIndexOf(SYNC_START);
+  const lastEnd = combined.lastIndexOf(SYNC_END);
+  const nextInSync =
+    lastBegin === -1 && lastEnd === -1 ? inSync : lastBegin > lastEnd;
+  const nextTail =
+    combined.length > SYNC_TAIL_LEN
+      ? combined.slice(-SYNC_TAIL_LEN)
+      : combined;
+  return { inSync: nextInSync, nextTail };
+}

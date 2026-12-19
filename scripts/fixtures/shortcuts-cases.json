@@ -1,0 +1,25 @@
+{
+  "valid": [
+    { "action": "search_terminal", "input": "Ctrl+Shift+F", "expected": "Ctrl+Shift+F" },
+    { "action": "ai_bar", "input": "control + option + a", "expected": "Ctrl+Alt+A" },
+    { "action": "sessions", "input": "Cmd+Shift+O", "expected": "Shift+Meta+O" },
+    { "action": "new_tab", "input": "shift + alt + t", "expected": "Alt+Shift+T" },
+    { "action": "settings", "input": "Alt+,", "expected": "Alt+," },
+    { "action": "lock_mode", "input": "F12", "expected": "F12" },
+    { "action": "history", "input": "Ctrl+Return", "expected": "Ctrl+Enter" },
+    { "action": "focus_prev_pane", "input": "Alt+Left", "expected": "Alt+ArrowLeft" },
+    { "action": "files", "input": "Super+Space", "expected": "Meta+Space" }
+  ],
+  "invalid": [
+    { "action": "new_tab", "input": "t", "reason": "bare character locks out typing" },
+    { "action": "new_tab", "input": "Shift+T", "reason": "shift-only character locks out uppercase typing" },
+    { "action": "new_tab", "input": ",", "reason": "bare punctuation locks out typing" },
+    { "action": "close_pane", "input": "Ctrl+Alt+Shift+Q", "reason": "reserved emergency force quit" },
+    { "action": "sessions", "input": "Ctrl+O", "reason": "reserved for AI CLI expand" },
+    { "action": "unknown_action", "input": "Ctrl+K", "reason": "unrecognized action id" },
+    { "action": "ai_bar", "input": "Ctrl+Control+A", "reason": "duplicate modifier" },
+    { "action": "ai_bar", "input": "Ctrl+A+B", "reason": "two non-modifier keys" },
+    { "action": "ai_bar", "input": "Ctrl+", "reason": "trailing empty segment" },
+    { "action": "ai_bar", "input": "Ctrl+BogusKey", "reason": "unknown named key" }
+  ]
+}

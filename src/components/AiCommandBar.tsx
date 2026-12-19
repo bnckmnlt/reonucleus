@@ -84,7 +84,7 @@ function formatRelativeAge(createdAt: number): string {
   return `${Math.floor(diffHr / 24)}d`;
 }
 
-export const AiCommandBar: React.FC<AiCommandBarProps> = ({
+const AiCommandBarInner: React.FC<AiCommandBarProps> = ({
   backend,
   ollamaModel,
   initialPrompt,
@@ -105,6 +105,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
   const [history, setHistory] = useState<AiHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyFilter, setHistoryFilter] = useState<"all" | AiMode>("all");
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const requestIdRef = useRef(0);
@@ -170,7 +171,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     e.preventDefault();
     const trimmed = prompt.trim();
     if (!trimmed) {
-      setValidationError("Enter a description or question before running AI.");
+      const msg = "Enter a description or question before running AI.";
+      setValidationError(msg);
+      setLiveAnnouncement(msg);
       inputRef.current?.focus();
       return;
     }
@@ -181,6 +184,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     setLoading(true);
     setLiveMs(0);
     setCopied(false);
+    setLiveAnnouncement("Generating AI response…");
 
     try {
       const res = await aiQuery({
@@ -192,6 +196,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       if (requestIdRef.current !== reqId) return;
       setResponse(res);
       setResponseMode(res.is_error ? null : mode);
+      setLiveAnnouncement(
+        res.is_error ? `AI error: ${res.text}` : "AI response ready."
+      );
       if (!res.is_error) {
         const entry: AiHistoryEntry = {
           id: `ai-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -212,16 +219,18 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       }
     } catch (err) {
       if (requestIdRef.current !== reqId) return;
+      const errText =
+        err instanceof Error
+          ? err.message
+          : "Unable to complete AI request. Check your CLI backend in Settings.";
       setResponseMode(null);
       setResponse({
-        text:
-          err instanceof Error
-            ? err.message
-            : "Unable to complete AI request. Check your CLI backend in Settings.",
+        text: errText,
         is_error: true,
         elapsed_ms: 0,
         backend: "none",
       });
+      setLiveAnnouncement(`AI error: ${errText}`);
     } finally {
       if (requestIdRef.current === reqId) {
         setLoading(false);
@@ -237,12 +246,16 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     try {
       await copyTextToClipboard(response.text);
       setCopied(true);
+      setLiveAnnouncement("Response copied to clipboard.");
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
       }
       copiedTimerRef.current = window.setTimeout(() => {
         copiedTimerRef.current = null;
         setCopied(false);
+        setLiveAnnouncement((prev) =>
+          prev === "Response copied to clipboard." ? "" : prev
+        );
       }, 1800);
     } catch {
       // Ignore clipboard permission errors
@@ -265,7 +278,11 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     ) {
       e.preventDefault();
       e.stopPropagation();
-      setHistoryOpen((prev) => !prev);
+      setHistoryOpen((prev) => {
+        const next = !prev;
+        setLiveAnnouncement(next ? "AI history opened." : "AI history closed.");
+        return next;
+      });
     }
   };
 
@@ -283,6 +300,9 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
       aria-label="AI Command Bar"
       onKeyDown={handleKeyDown}
     >
+      <div className="sr-only" role="status" aria-live="polite">
+        {liveAnnouncement}
+      </div>
       <div className="ai-bar-card">
         <div className="ai-bar-top">
           <div
@@ -317,7 +337,15 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
               aria-expanded={historyOpen}
               aria-controls="ai-history-panel"
               title="AI History (Ctrl+Shift+H)"
-              onClick={() => setHistoryOpen((prev) => !prev)}
+              onClick={() =>
+                setHistoryOpen((prev) => {
+                  const next = !prev;
+                  setLiveAnnouncement(
+                    next ? "AI history opened." : "AI history closed."
+                  );
+                  return next;
+                })
+              }
             >
               <History size={14} aria-hidden="true" />
               <span>History</span>
@@ -386,7 +414,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
             />
 
             {loading ? (
-              <div className="ai-loading-pill" role="status" aria-live="polite">
+              <div className="ai-loading-pill">
                 <Loader2 size={15} className="spin-icon" aria-hidden="true" />
                 <span>{formatElapsed(liveMs)}</span>
               </div>
@@ -452,6 +480,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                     .then((updated) => {
                       if (mountedRef.current) {
                         setHistory(updated);
+                        setLiveAnnouncement("AI history cleared.");
                       }
                     })
                     .catch(() => {});
@@ -484,6 +513,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                         setResponseMode(item.mode);
                         setHistoryOpen(false);
                         setValidationError(null);
+                        setLiveAnnouncement("Loaded history entry.");
                         inputRef.current?.focus();
                       }}
                     >
@@ -513,6 +543,7 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
                           .then((updated) => {
                             if (mountedRef.current) {
                               setHistory(updated);
+                              setLiveAnnouncement("Deleted history entry.");
                             }
                           })
                           .catch(() => {});
@@ -532,8 +563,8 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
             className={`ai-result-panel${
               response.is_error ? " is-error" : ""
             }`}
-            role={response.is_error ? "alert" : "region"}
-            aria-label="AI response"
+            role="region"
+            aria-label={response.is_error ? "AI error" : "AI response"}
           >
             <div className="ai-result-body">
               {response.is_error && (
@@ -600,3 +631,5 @@ export const AiCommandBar: React.FC<AiCommandBarProps> = ({
     </section>
   );
 };
+
+export const AiCommandBar = React.memo(AiCommandBarInner);

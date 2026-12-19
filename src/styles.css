@@ -1754,6 +1754,9 @@ label.setting-row-title {
   flex-direction: column;
   gap: var(--space-2-5);
   width: min(var(--ai-bar-width), 100%);
+  max-height: calc(100vh - 76px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: var(--space-3);
   border-radius: var(--radius-lg);
   background-color: rgb(var(--rgb-bg-elevated));
@@ -2352,7 +2355,7 @@ label.setting-row-title {
   background-color: var(--color-accent-soft, rgba(110, 142, 251, 0.18));
   color: var(--color-accent, #6e8efb);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: var(--text-2xs, 11px);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-semibold, 600);
   letter-spacing: 0.04em;
 }
@@ -2500,7 +2503,7 @@ label.setting-row-title {
 .accent-swatch-btn.is-default {
   width: auto;
   padding: 0 9px;
-  font-size: var(--text-2xs, 11px);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-medium, 500);
   color: var(--color-text-secondary, #b0bac6);
   background-color: var(--color-surface-pill, rgba(255, 255, 255, 0.08));
@@ -2973,7 +2976,7 @@ label.setting-row-title {
   border-radius: 999px;
   background-color: rgba(63, 185, 80, 0.16);
   color: #3fb950;
-  font-size: var(--text-2xs, 11px);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-semibold, 600);
   flex-shrink: 0;
 }
@@ -2986,7 +2989,7 @@ label.setting-row-title {
   border-radius: 999px;
   background-color: var(--color-accent-soft, rgba(95, 161, 243, 0.16));
   color: var(--color-accent, #5fa1f3);
-  font-size: var(--text-2xs, 11px);
+  font-size: var(--text-2xs);
   font-weight: var(--weight-semibold, 600);
   flex-shrink: 0;
 }
@@ -2996,7 +2999,7 @@ label.setting-row-title {
   align-items: center;
   gap: 5px;
   margin: 4px 0 0;
-  font-size: var(--text-2xs, 11px);
+  font-size: var(--text-2xs);
   color: var(--color-danger-text, #ff6568);
   word-break: break-word;
 }
@@ -3450,7 +3453,8 @@ label.setting-row-title {
   }
 }
 
-.xterm .xterm-cursor {
+.xterm .xterm-cursor,
+.xterm.focus .xterm-cursor-layer {
   transition: opacity 120ms ease;
   animation: cursorSmoothPulse 1.15s ease-in-out infinite;
 }
@@ -3465,7 +3469,8 @@ label.setting-row-title {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .xterm .xterm-cursor {
+  .xterm .xterm-cursor,
+  .xterm.focus .xterm-cursor-layer {
     animation: none !important;
     transition: none !important;
   }

@@ -103,6 +103,7 @@ import {
 import { DEFAULT_CONFIG } from "./themes";
 import type {
   ActiveModal,
+  AiBackendId,
   AiMode,
   AppConfig,
   AppUpdateState,
@@ -175,6 +176,8 @@ export const App: React.FC = () => {
   const closingRef = useRef(false);
   const activeModalRef = useRef<ActiveModal>("none");
   activeModalRef.current = activeModal;
+  const homeDirRef = useRef<string | null>(null);
+  homeDirRef.current = homeDir;
   const overlayCacheRef = useRef({
     dirsAt: 0,
     dirsCount: 0,
@@ -549,10 +552,9 @@ export const App: React.FC = () => {
   const recordSessionCommand = useCallback((cmd: string) => {
     const clean = cmd.trim();
     if (!clean) return;
-    setSessionCommands((prev) => [
-      clean,
-      ...prev.filter((item) => item !== clean),
-    ]);
+    setSessionCommands((prev) =>
+      [clean, ...prev.filter((item) => item !== clean)].slice(0, 200)
+    );
   }, []);
 
   useEffect(() => {
@@ -828,13 +830,14 @@ export const App: React.FC = () => {
       ) {
         target = target.slice(1, -1);
       }
+      const home = homeDirRef.current;
       if (!target || target === "~") {
-        if (homeDir) updatePaneCwd(paneId, homeDir);
+        if (home) updatePaneCwd(paneId, home);
         return;
       }
       if (target.startsWith("~/") || target.startsWith("~\\")) {
-        if (homeDir) {
-          const base = homeDir.replace(/[\\/]+$/, "");
+        if (home) {
+          const base = home.replace(/[\\/]+$/, "");
           updatePaneCwd(paneId, `${base}/${target.slice(2)}`);
         }
         return;
@@ -843,24 +846,69 @@ export const App: React.FC = () => {
         updatePaneCwd(paneId, target);
         return;
       }
-      const baseDir = activeSession.paneCwds?.[paneId] ?? homeDir;
-      if (!baseDir) return;
-      const sep = baseDir.includes("\\") ? "\\" : "/";
-      const drivePrefix = /^[A-Za-z]:/.test(baseDir) ? baseDir.slice(0, 2) : "";
-      const rest = drivePrefix ? baseDir.slice(2) : baseDir;
-      const parts = rest.split(/[\\/]+/).filter(Boolean);
-      for (const seg of target.split(/[\\/]+/)) {
-        if (!seg || seg === ".") continue;
-        if (seg === "..") parts.pop();
-        else parts.push(seg);
-      }
-      const resolved = drivePrefix
-        ? `${drivePrefix}${sep}${parts.join(sep)}`
-        : `/${parts.join("/")}`;
-      updatePaneCwd(paneId, resolved);
+      setSessions((prev) => {
+        let changed = false;
+        const next = prev.map((sess) => {
+          const ownsPane =
+            sess.floatingPaneId === paneId ||
+            sess.tabs.some((t) => collectLeafIds(t.root).includes(paneId));
+          if (!ownsPane) return sess;
+          const baseDir = sess.paneCwds?.[paneId] ?? home;
+          if (!baseDir) return sess;
+          const sep = baseDir.includes("\\") ? "\\" : "/";
+          const drivePrefix = /^[A-Za-z]:/.test(baseDir)
+            ? baseDir.slice(0, 2)
+            : "";
+          const rest = drivePrefix ? baseDir.slice(2) : baseDir;
+          const parts = rest.split(/[\\/]+/).filter(Boolean);
+          for (const seg of target.split(/[\\/]+/)) {
+            if (!seg || seg === ".") continue;
+            if (seg === "..") parts.pop();
+            else parts.push(seg);
+          }
+          const resolved = drivePrefix
+            ? `${drivePrefix}${sep}${parts.join(sep)}`
+            : `/${parts.join("/")}`;
+          if (sess.paneCwds?.[paneId] === resolved) return sess;
+          changed = true;
+          return {
+            ...sess,
+            paneCwds: { ...(sess.paneCwds ?? {}), [paneId]: resolved },
+          };
+        });
+        return changed ? next : prev;
+      });
     },
-    [recordSessionCommand, homeDir, activeSession.paneCwds, updatePaneCwd]
+    [recordSessionCommand, updatePaneCwd]
   );
+
+  const handleFocusSplitPane = useCallback((paneId: string) => {
+    setFloatingFocused(false);
+    setSessions((prev) => {
+      let anyChanged = false;
+      const next = prev.map((s) => {
+        let sessChanged = false;
+        const nextTabs = s.tabs.map((t) => {
+          if (
+            t.activePaneId === paneId ||
+            !collectLeafIds(t.root).includes(paneId)
+          ) {
+            return t;
+          }
+          sessChanged = true;
+          return { ...t, activePaneId: paneId };
+        });
+        if (!sessChanged) return s;
+        anyChanged = true;
+        return { ...s, tabs: nextTabs };
+      });
+      return anyChanged ? next : prev;
+    });
+  }, []);
+
+  const handleFocusFloatingPane = useCallback(() => {
+    setFloatingFocused(true);
+  }, []);
 
   // Poll live CWDs for all panes in the active session
   useEffect(() => {
@@ -1407,6 +1455,34 @@ export const App: React.FC = () => {
     },
     [targetPaneId, recordSessionCommand, focusActiveTerminal]
   );
+
+  const handleAiChangeBackend = useCallback(
+    (nextBackend: AiBackendId) => {
+      handleUpdateConfig({ ai_backend: nextBackend });
+    },
+    [handleUpdateConfig]
+  );
+
+  const handleAiInsert = useCallback(
+    (text: string) => {
+      handleSendToActivePane(text, false);
+    },
+    [handleSendToActivePane]
+  );
+
+  const handleAiRun = useCallback(
+    (text: string) => {
+      handleSendToActivePane(text, true);
+    },
+    [handleSendToActivePane]
+  );
+
+  const handleAiClose = useCallback(() => {
+    setAiBarOpen(false);
+    setAiInitialPrompt(undefined);
+    setAiInitialMode(undefined);
+    focusActiveTerminal();
+  }, [focusActiveTerminal]);
 
   // Capture-phase keyboard shortcut router
   useEffect(() => {
@@ -1985,26 +2061,8 @@ export const App: React.FC = () => {
                         isActive={isPaneActive}
                         isVisible={isTabActive}
                         isSplit={isSplit}
-                        onFocus={() => {
-                          setFloatingFocused(false);
-                          if (tab.activePaneId !== node.paneId) {
-                            setSessions((prev) =>
-                              prev.map((s) =>
-                                s.id !== sess.id
-                                  ? s
-                                  : {
-                                      ...s,
-                                      tabs: s.tabs.map((t) =>
-                                        t.id !== tab.id
-                                          ? t
-                                          : { ...t, activePaneId: node.paneId }
-                                      ),
-                                    }
-                              )
-                            );
-                          }
-                        }}
-                        onCommandEntered={(cmd) => handleCommandEntered(node.paneId, cmd)}
+                        onFocus={handleFocusSplitPane}
+                        onCommandEntered={handleCommandEntered}
                         onOpenContextMenu={handleOpenContextMenu}
                         initialCwd={sess.paneCwds?.[node.paneId] ?? null}
                       />
@@ -2143,10 +2201,8 @@ export const App: React.FC = () => {
                           }
                           isVisible={isSessionActive && sess.floatingVisible}
                           isSplit={false}
-                          onFocus={() => setFloatingFocused(true)}
-                          onCommandEntered={(cmd) =>
-                            handleCommandEntered(sess.floatingPaneId!, cmd)
-                          }
+                          onFocus={handleFocusFloatingPane}
+                          onCommandEntered={handleCommandEntered}
                           onOpenContextMenu={handleOpenContextMenu}
                           initialCwd={
                             sess.paneCwds?.[sess.floatingPaneId] ??
@@ -2268,21 +2324,23 @@ export const App: React.FC = () => {
             ollamaModel={config.ollama_model}
             initialPrompt={aiInitialPrompt}
             initialMode={aiInitialMode}
-            onChangeBackend={(nextBackend) =>
-              handleUpdateConfig({ ai_backend: nextBackend })
-            }
-            onInsertText={(text) => handleSendToActivePane(text, false)}
-            onRunText={(text) => handleSendToActivePane(text, true)}
-            onClose={() => {
-              setAiBarOpen(false);
-              setAiInitialPrompt(undefined);
-              setAiInitialMode(undefined);
-              focusActiveTerminal();
-            }}
+            onChangeBackend={handleAiChangeBackend}
+            onInsertText={handleAiInsert}
+            onRunText={handleAiRun}
+            onClose={handleAiClose}
           />
         )}
+        <div className="sr-only" role="status" aria-live="polite">
+          {locked
+            ? "Terminal shortcuts locked"
+            : keyMode === "pane"
+              ? "Pane chord mode active"
+              : keyMode === "tab"
+                ? "Tab chord mode active"
+                : ""}
+        </div>
         {keyMode !== "normal" && (
-          <div className="keymode-pill" role="status" aria-live="polite">
+          <div className="keymode-pill">
             <span className="keymode-badge">{keyMode.toUpperCase()}</span>
             <span className="keymode-hints">
               {keyMode === "pane"

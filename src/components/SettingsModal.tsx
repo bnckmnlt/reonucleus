@@ -1007,16 +1007,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {shortcutIoStatus && (
-                  <p
-                    className={`shortcuts-io-status${
-                      shortcutIoStatus.kind === "error" ? " is-error" : ""
-                    }`}
-                    role={shortcutIoStatus.kind === "error" ? "alert" : "status"}
-                  >
-                    {shortcutIoStatus.message}
-                  </p>
-                )}
+                <p
+                  className={
+                    shortcutIoStatus
+                      ? `shortcuts-io-status${
+                          shortcutIoStatus.kind === "error" ? " is-error" : ""
+                        }`
+                      : "sr-only"
+                  }
+                  role="status"
+                  aria-live="polite"
+                >
+                  {shortcutIoStatus?.message ?? ""}
+                </p>
 
                 {SHORTCUT_GROUPS.map((group) => (
                   <div key={group.title} className="setting-group">

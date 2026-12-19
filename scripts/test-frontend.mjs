@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -12,6 +13,7 @@ async function loadModules() {
       contents: [
         'export * as unicode15 from "./src/unicode15.ts";',
         'export * as shortcuts from "./src/shortcuts.ts";',
+        'export * as treeUtils from "./src/treeUtils.ts";',
       ].join("\n"),
       resolveDir: rootDir,
       loader: "ts",
@@ -81,7 +83,7 @@ function runTests(cases) {
   console.log(`Frontend tests OK (${passed} passed, 0 failed)`);
 }
 
-const { unicode15, shortcuts } = await loadModules();
+const { unicode15, shortcuts, treeUtils } = await loadModules();
 const { COMBINING_RANGES, WIDE_RANGES, UNICODE_15_PROVIDER } = unicode15;
 const {
   DEFAULT_SHORTCUTS,
@@ -91,6 +93,7 @@ const {
   normalizeShortcutCombo,
   parseShortcutsImportJson,
 } = shortcuts;
+const { scanSyncOutputState } = treeUtils;
 
 function makeConfig(shortcutOverrides = {}) {
   return {
@@ -364,6 +367,49 @@ runTests([
         { width: 1, join: true },
         { width: 1, join: true },
       ]);
+    },
+  ],
+  [
+    "shortcuts: shared cross-language fixture cases match Rust normalization",
+    () => {
+      const fixturePath = path.join(rootDir, "scripts/fixtures/shortcuts-cases.json");
+      const fixture = JSON.parse(fs.readFileSync(fixturePath, "utf8"));
+      for (const entry of fixture.valid) {
+        assert.equal(
+          normalizeShortcutCombo(entry.action, entry.input),
+          entry.expected,
+          `valid fixture failed: ${entry.action} <- ${entry.input}`
+        );
+      }
+      for (const entry of fixture.invalid) {
+        assert.equal(
+          normalizeShortcutCombo(entry.action, entry.input),
+          null,
+          `invalid fixture unexpectedly accepted (${entry.reason}): ${entry.action} <- ${entry.input}`
+        );
+      }
+    },
+  ],
+  [
+    "syncOutput: scanSyncOutputState detects DEC Mode 2026 markers across all chunk split boundaries",
+    () => {
+      const startMarker = "\x1b[?2026h";
+      const endMarker = "\x1b[?2026l";
+      for (let split = 1; split < startMarker.length; split += 1) {
+        const s1 = scanSyncOutputState("", "pre" + startMarker.slice(0, split), false);
+        assert.equal(s1.inSync, false);
+        const s2 = scanSyncOutputState(s1.nextTail, startMarker.slice(split) + "body", s1.inSync);
+        assert.equal(s2.inSync, true, `failed start split at ${split}`);
+        // Subsequent plain chunks do not re-trigger or lose state
+        const s3 = scanSyncOutputState(s2.nextTail, "more-output", s2.inSync);
+        assert.equal(s3.inSync, true);
+      }
+      for (let split = 1; split < endMarker.length; split += 1) {
+        const e1 = scanSyncOutputState("", "frame" + endMarker.slice(0, split), true);
+        assert.equal(e1.inSync, true);
+        const e2 = scanSyncOutputState(e1.nextTail, endMarker.slice(split) + "post", e1.inSync);
+        assert.equal(e2.inSync, false, `failed end split at ${split}`);
+      }
     },
   ],
 ]);

@@ -4,6 +4,24 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.9] - 2026-12-19
+
+### Added
+- **2D Texture-Atlas `CanvasAddon` Renderer (`@xterm/addon-canvas`)**: Upgraded terminal panes from DOM row mutations to `@xterm/addon-canvas` (`0.7.0`) with transparent background blending, WCAG AA `minimumContrastRatio: 4.5`, smooth GPU-composited cursor pulse (`.xterm.focus .xterm-cursor-layer`), automatic texture-atlas clearing on font changes, StrictMode-safe deferred unmount disposal, and safe DOM fallback.
+- **Mechanical Off-Thread IPC & Cross-Language Shortcut Guardrails**: Added invariant Check #9 in `scripts/check-invariants.mjs` banning synchronous `#[tauri::command]` disk/process handlers, a shared `scripts/fixtures/shortcuts-cases.json` fixture validated by both `cargo test` and `scripts/test-frontend.mjs`, and a fast `[profile.release-local]` thin-LTO profile (`npm run install:local:fast`).
+
+### Changed
+- **Production Bundle Tree-Shaking & Modular AI History**: Extracted browser-only preview mocks into `src/tauriPreviewMock.ts` behind `import.meta.env.DEV` (tree-shaking 100% of preview mocks out of production Tauri builds) and extracted `src-tauri/src/ai_history.rs` from `config.rs` with $O(n)$ running byte-cap trimming.
+- **Memoized Panes & Bounded Session History**: Wrapped `TerminalPane` and `AiCommandBar` in `React.memo` with stable `App.tsx` callbacks and capped in-memory `sessionCommands` at `200` entries.
+
+### Fixed
+- **Ordered FIFO PTY Input Queue (`spawn_ordered_pty_writer`)**: Replaced concurrent per-call `spawn_blocking` PTY writes with a bounded (`512`-slot) dedicated per-session writer channel plus per-pane epoch-fenced frontend `ptyWrite` chaining so rapid typing and multi-chunk `2 KB` pastes never interleave out of order.
+- **Off-Thread Config, Session & PTY Spawn Commands + Mutex Serialization**: Moved `load_config`, `save_config`, `load_sessions`, `save_sessions`, `pty_spawn`, `pty_restart`, and `pty_kill` onto `tauri::async_runtime::spawn_blocking`, serialized `config.json` / `sessions.json` / `ai_history.json` read-modify-write cycles behind dedicated mutexes, and moved replaced-session teardown outside `state.sessions.lock()`.
+- **Split-Chunk DEC Mode 2026 Detection, `640×400` AI Bar Clamping & Screen-Reader Live Regions**: Added a 7-byte sliding tail window (`scanSyncOutputState`) so Mode 2026 markers split across PTY read boundaries still buffer cleanly, clamped `.ai-bar-card` (`max-height: calc(100vh - 76px); overflow-y: auto`) so mode tabs remain reachable on `640×400` windows, pre-mounted persistent `role="status"` live regions across chord mode, AI Command Bar, and Shortcuts settings, and removed stale `11px` CSS token fallbacks.
+
+### Security
+- **Eliminated Static Test JWT Fixture & Hardened Secret Scanning**: Replaced static unit-test token strings with runtime-assembled fixtures (eliminating false-positive secret-scanner alerts), added standalone three-segment JWT (`eyJ...`) and extended vendor token prefix redaction (`Slack`, `PyPI`, `Groq`, `Replicate`) to `ai_history.rs`, and expanded Check #7 in `scripts/check-invariants.mjs` to block contiguous JWTs, vendor tokens, and hardcoded credential-assignment literals across all repository files (including tests).
+
 ## [0.3.8] - 2026-12-19
 
 ### Added
@@ -132,6 +150,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.9]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.6...v0.3.7
 [0.3.6]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.5...v0.3.6

@@ -29,7 +29,8 @@ git config core.hooksPath .githooks # also configured automatically by `npm run 
   ```
 - **Build &amp; atomically install locally on Linux** (`~/.local/bin/reonucleus`):
   ```bash
-  npm run install:local
+  npm run install:local       # Production fat-LTO binary
+  npm run install:local:fast  # Fast thin-LTO binary for local iteration
   ```
 
 > **Live-terminal note**: Never kill running `reonucleus` processes while testing locally—an active developer CLI session often runs inside Reonucleus. `npm run install:local` stages the new binary to `.new` and replaces `~/.local/bin/reonucleus` atomically with `mv`.
@@ -66,4 +67,4 @@ npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-`npm run check` configures `.githooks` idempotently and runs `scripts/check-invariants.mjs` (version/tag parity, Wayland visibility, CSS motion &amp; glass scoping, PowerShell 5.1 safety, dead helper checks, repo leak scanning, and external `kill`/`pkill`/`killall` bans), `tsc --noEmit`, `node scripts/test-frontend.mjs`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings`.
+`npm run check` configures `.githooks` idempotently and runs `scripts/check-invariants.mjs` (version/tag parity, Wayland visibility, CSS motion &amp; glass scoping, PowerShell 5.1 safety, dead helper checks, repo/test JWT &amp; credential leak scanning, external `kill`/`pkill`/`killall` bans, and async off-thread IPC command checks), `tsc --noEmit`, `node scripts/test-frontend.mjs`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings`.

@@ -127,18 +127,30 @@ for (const m of cssNoComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   }
 }
 
-// 7. Personal-path and secret-token leak scan across non-ignored repo files
+// 7. Personal-path and secret-token leak scan across non-ignored repo files (including tests)
 const leakPatterns = [
   /\/home\/(?!user\b|dev\b)[a-zA-Z0-9._-]+\//,
   /\/Users\/(?!user\b|dev\b)[a-zA-Z0-9._-]+\//,
   /C:\\Users\\(?!dev\b|user\b)[a-zA-Z0-9._-]+\\/,
   /\/mnt\/data\//,
   /[a-zA-Z0-9._%+-]+@gmail\./i,
-  new RegExp(["gh", "p_[A-Za-z0-9]{20,}"].join("")),
+  new RegExp(["ey", "J[A-Za-z0-9_-]{8,}\\.ey", "[JI][A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_+/=-]{6,}"].join("")),
+  /(?:api_key|apikey|access_token|auth_token|secret|password|passwd)\s*[:=]\s*["'](?!\[REDACTED)[A-Za-z0-9_+/=.-]{12,}["']/i,
+  new RegExp(["gh", "[pousr]_[A-Za-z0-9]{16,}"].join("")),
   new RegExp(["github_", "pat_[A-Za-z0-9_]{20,}"].join("")),
+  new RegExp(["gl", "pat-[A-Za-z0-9_-]{16,}"].join("")),
+  new RegExp(["xox", "[baprs]-[A-Za-z0-9-]{16,}"].join("")),
+  new RegExp(["h", "f_[A-Za-z0-9]{16,}"].join("")),
+  new RegExp(["np", "m_[A-Za-z0-9]{16,}"].join("")),
+  new RegExp(["py", "pi-[A-Za-z0-9_-]{16,}"].join("")),
+  new RegExp(["gs", "k_[A-Za-z0-9]{16,}"].join("")),
+  new RegExp(["r", "8_[A-Za-z0-9]{16,}"].join("")),
+  new RegExp(["AK", "IA[0-9A-Z]{16}"].join("")),
+  new RegExp(["AS", "IA[0-9A-Z]{16}"].join("")),
   /BEGIN [A-Z ]*PRIVATE KEY/,
   new RegExp(["AI", "za[0-9A-Za-z_-]{20,}"].join("")),
-  /\bsk-[A-Za-z0-9]{20,}/,
+  new RegExp(["\\bs", "k_(?:live|test)_[A-Za-z0-9]{16,}"].join("")),
+  /\bsk-[A-Za-z0-9_-]{20,}/,
 ];
 const binaryExts = new Set([".png", ".ico", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".exe"]);
 let repoFiles = [];
@@ -174,6 +186,32 @@ for (const [file, nonTest] of nonTestSources.entries()) {
     errors.push(
       `src-tauri/src/${file} spawns external kill/pkill/killall (use guarded POSIX killpg instead)`
     );
+  }
+}
+
+// 9. Off-thread async #[tauri::command] invariant (prevent disk fsync / process spawn on main UI thread)
+const syncCommandAllowlist = new Set([
+  "force_quit_app",
+  "pty_resize",
+  "pty_get_cwds",
+  "get_home_dir",
+  "get_tool_install_state",
+  "cancel_tool_install",
+  "install_tools",
+  "get_app_update_state",
+  "install_app_update",
+  "relaunch_app",
+]);
+const tauriCmdRe = /#\[tauri::command\]\s*(?:#\[[^\]]+\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(async\s+)?fn\s+([a-zA-Z_][a-zA-Z0-9_]*)/g;
+for (const [file, nonTest] of nonTestSources.entries()) {
+  for (const m of nonTest.matchAll(tauriCmdRe)) {
+    const isAsync = Boolean(m[1]);
+    const fnName = m[2];
+    if (!isAsync && !syncCommandAllowlist.has(fnName)) {
+      errors.push(
+        `src-tauri/src/${file} defines synchronous #[tauri::command] '${fnName}' (make it 'pub async fn' using tauri::async_runtime::spawn_blocking)`
+      );
+    }
   }
 }
 

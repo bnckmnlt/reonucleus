@@ -4,9 +4,13 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+// Serialize read-modify-write cycles; poisoned locks are recovered since the guarded data is on disk.
+static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+static SESSIONS_LOCK: Mutex<()> = Mutex::new(());
 
 fn is_valid_hex_color(s: &str) -> bool {
     s.len() == 7
@@ -259,19 +263,22 @@ fn config_path() -> Result<PathBuf, String> {
     Ok(dir.join("warp-term").join("config.json"))
 }
 
-#[tauri::command]
-pub fn load_config() -> AppConfig {
+fn load_config_sync() -> AppConfig {
     let Ok(path) = config_path() else {
         return AppConfig::default();
     };
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return AppConfig::default();
-    };
-    if meta.file_type().is_symlink() || meta.len() > MAX_CONFIG_BYTES as u64 {
-        return AppConfig::default();
-    }
-    let Ok(raw) = fs::read_to_string(path) else {
-        return AppConfig::default();
+    let raw = {
+        let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            return AppConfig::default();
+        };
+        if meta.file_type().is_symlink() || meta.len() > MAX_CONFIG_BYTES as u64 {
+            return AppConfig::default();
+        }
+        let Ok(raw) = fs::read_to_string(path) else {
+            return AppConfig::default();
+        };
+        raw
     };
     let mut cfg = serde_json::from_str::<AppConfig>(&raw)
         .unwrap_or_default()
@@ -286,7 +293,7 @@ pub fn load_config() -> AppConfig {
     cfg
 }
 
-fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_private_atomic(path: &Path, content: &str) -> Result<(), String> {
     let parent = path
         .parent()
         .ok_or_else(|| "Target file has no parent directory".to_string())?;
@@ -336,8 +343,7 @@ fn write_private_file(path: &Path, content: &str) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-pub fn save_config(config: AppConfig) -> Result<(), String> {
+fn save_config_sync(config: AppConfig) -> Result<(), String> {
     let config = config.sanitized();
     let path = config_path()?;
     let json = serde_json::to_string_pretty(&config)
@@ -345,7 +351,22 @@ pub fn save_config(config: AppConfig) -> Result<(), String> {
     if json.len() > MAX_CONFIG_BYTES {
         return Err("Config exceeds 2 MB limit".to_string());
     }
-    write_private_file(&path, &json)
+    let _guard = CONFIG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_private_atomic(&path, &json)
+}
+
+#[tauri::command]
+pub async fn load_config() -> AppConfig {
+    tauri::async_runtime::spawn_blocking(load_config_sync)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub async fn save_config(config: AppConfig) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_config_sync(config))
+        .await
+        .map_err(|e| format!("Config task failed: {e}"))?
 }
 
 fn sessions_path() -> Result<PathBuf, String> {
@@ -353,8 +374,8 @@ fn sessions_path() -> Result<PathBuf, String> {
     Ok(dir.join("warp-term").join("sessions.json"))
 }
 
-#[tauri::command]
-pub fn load_sessions() -> Option<String> {
+fn load_sessions_sync() -> Option<String> {
+    let _guard = SESSIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = sessions_path().ok()?;
     let meta = fs::symlink_metadata(&path).ok()?;
     if meta.file_type().is_symlink() || meta.len() > 2 * 1024 * 1024 {
@@ -363,13 +384,28 @@ pub fn load_sessions() -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-#[tauri::command]
-pub fn save_sessions(json: String) -> Result<(), String> {
+fn save_sessions_sync(json: String) -> Result<(), String> {
     if json.len() > 2 * 1024 * 1024 {
         return Err("Sessions state exceeds 2 MB limit".to_string());
     }
     let path = sessions_path()?;
-    write_private_file(&path, &json)
+    let _guard = SESSIONS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    write_private_atomic(&path, &json)
+}
+
+#[tauri::command]
+pub async fn load_sessions() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(load_sessions_sync)
+        .await
+        .ok()
+        .flatten()
+}
+
+#[tauri::command]
+pub async fn save_sessions(json: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_sessions_sync(json))
+        .await
+        .map_err(|e| format!("Sessions task failed: {e}"))?
 }
 
 fn canonical_shortcuts_json(
@@ -476,7 +512,7 @@ fn export_shortcuts_file_sync(canonical_json: String) -> Result<String, String> 
                     .ok_or_else(|| "Unable to find an available filename".to_string())?;
                 path = sibling;
             }
-            write_private_file(&path, &canonical_json)?;
+            write_private_atomic(&path, &canonical_json)?;
             return Ok(path.to_string_lossy().into_owned());
         }
     }
@@ -494,7 +530,7 @@ fn export_shortcuts_file_sync(canonical_json: String) -> Result<String, String> 
         if fs::symlink_metadata(&candidate).is_ok() {
             continue;
         }
-        write_private_file(&candidate, &canonical_json)?;
+        write_private_atomic(&candidate, &canonical_json)?;
         return Ok(candidate.to_string_lossy().into_owned());
     }
     Err("Unable to find an available filename".to_string())
@@ -529,7 +565,7 @@ try {
         return Ok("cancelled".to_string());
     }
     let path = PathBuf::from(path_str);
-    write_private_file(&path, &canonical_json)?;
+    write_private_atomic(&path, &canonical_json)?;
     Ok(path.to_string_lossy().into_owned())
 }
 
@@ -552,361 +588,6 @@ pub async fn export_shortcuts_file(json: String) -> Result<String, String> {
     .map_err(|e| format!("Export task failed: {e}"))?
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct AiHistoryEntry {
-    pub id: String,
-    pub mode: String,
-    pub prompt: String,
-    pub response: String,
-    pub backend: String,
-    pub elapsed_ms: u64,
-    pub created_at: u64,
-}
-
-const MAX_AI_HISTORY_ITEMS: usize = 50;
-const MAX_AI_HISTORY_BYTES: usize = 512 * 1024;
-const MAX_AI_PROMPT_CHARS: usize = 2_000;
-const MAX_AI_RESPONSE_CHARS: usize = 6_000;
-
-fn is_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '-'
-}
-
-fn is_bearer_token_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '/' | '=' | '_' | '-')
-}
-
-fn redact_kv_secrets(input: &str) -> String {
-    const KEYS: &[&str] = &[
-        "api_key",
-        "apikey",
-        "access_token",
-        "auth_token",
-        "secret",
-        "password",
-        "passwd",
-    ];
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    let bytes = input.as_bytes();
-
-    while i < input.len() {
-        let rest = &input[i..];
-        let matched_key = KEYS.iter().find(|key| {
-            rest.as_bytes()
-                .get(..key.len())
-                .is_some_and(|b| b.eq_ignore_ascii_case(key.as_bytes()))
-        });
-        if let Some(key) = matched_key {
-            let mut pos = i + key.len();
-            if i > 0 {
-                let prev = bytes[i - 1];
-                if (prev == b'"' || prev == b'\'') && bytes.get(pos) == Some(&prev) {
-                    pos += 1;
-                }
-            }
-            while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
-                pos += 1;
-            }
-            if matches!(bytes.get(pos), Some(b'=' | b':')) {
-                pos += 1;
-                while matches!(bytes.get(pos), Some(b' ' | b'\t')) {
-                    pos += 1;
-                }
-                let quote = bytes.get(pos).copied().filter(|&b| b == b'"' || b == b'\'');
-                let val_start = if quote.is_some() { pos + 1 } else { pos };
-                let after_val = &input[val_start..];
-                if !after_val.starts_with("[REDACTED]")
-                    && !after_val.starts_with("[REDACTED_KEY]")
-                {
-                    let mut val_end = val_start;
-                    if let Some(q) = quote {
-                        let mut closed = false;
-                        while val_end < input.len() {
-                            let b = bytes[val_end];
-                            if b == b'\\' && bytes.get(val_end + 1) == Some(&q) {
-                                val_end += 2;
-                                continue;
-                            }
-                            if b == q {
-                                closed = true;
-                                break;
-                            }
-                            if b == b'\n' || b == b'\r' {
-                                break;
-                            }
-                            val_end += input[val_end..].chars().next().map_or(1, char::len_utf8);
-                        }
-                        if !closed {
-                            val_end = val_start;
-                            for (rel, ch) in after_val.char_indices() {
-                                if ch.is_whitespace() {
-                                    break;
-                                }
-                                val_end = val_start + rel + ch.len_utf8();
-                            }
-                        }
-                    } else {
-                        for (rel, ch) in after_val.char_indices() {
-                            if ch.is_whitespace()
-                                || matches!(ch, ',' | ';' | ')' | '}' | ']' | '&' | '"' | '\'')
-                            {
-                                break;
-                            }
-                            val_end = val_start + rel + ch.len_utf8();
-                        }
-                    }
-                    let non_ws_len = input[val_start..val_end]
-                        .chars()
-                        .filter(|c| !c.is_whitespace())
-                        .count();
-                    if non_ws_len >= 8 {
-                        out.push_str(&input[i..val_start]);
-                        out.push_str("[REDACTED]");
-                        i = val_end;
-                        continue;
-                    }
-                }
-            }
-        }
-        let ch = rest.chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-
-    out
-}
-
-fn redact_ai_secrets(input: &str) -> String {
-    let key_suffix = concat!("PRIVATE", " KEY-----");
-    let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-
-    loop {
-        if let Some(begin_rel) = rest.find("-----BEGIN ") {
-            let after_begin = &rest[begin_rel..];
-            let header_end = after_begin.find(['\n', '\r']).unwrap_or(after_begin.len());
-            if let Some(begin_key_rel) = after_begin[..header_end].find(key_suffix) {
-                let begin_key_end = begin_rel + begin_key_rel + key_suffix.len();
-                let after_begin_key = &rest[begin_key_end..];
-                if let Some(end_marker_rel) = after_begin_key.find("-----END ") {
-                    let end_marker_abs = begin_key_end + end_marker_rel;
-                    let after_end_marker = &rest[end_marker_abs..];
-                    let end_line_end = after_end_marker
-                        .find(['\n', '\r'])
-                        .unwrap_or(after_end_marker.len());
-                    if let Some(end_key_rel) = after_end_marker[..end_line_end].find(key_suffix) {
-                        let block_end = end_marker_abs + end_key_rel + key_suffix.len();
-                        out.push_str(&rest[..begin_rel]);
-                        out.push_str("[REDACTED_KEY]");
-                        rest = &rest[block_end..];
-                        continue;
-                    }
-                }
-                // Unclosed private key header: redact through end of input.
-                out.push_str(&rest[..begin_rel]);
-                out.push_str("[REDACTED_KEY]");
-                rest = "";
-                break;
-            }
-            let skip = begin_rel + "-----BEGIN ".len();
-            out.push_str(&rest[..skip]);
-            rest = &rest[skip..];
-            continue;
-        }
-        break;
-    }
-    out.push_str(rest);
-
-    let prefixes: [(&str, usize); 17] = [
-        (concat!("gh", "p_"), 16),
-        (concat!("gh", "o_"), 16),
-        (concat!("gh", "u_"), 16),
-        (concat!("gh", "s_"), 16),
-        (concat!("gh", "r_"), 16),
-        (concat!("github_", "pat_"), 16),
-        (concat!("gl", "pat-"), 16),
-        (concat!("xox", "b-"), 16),
-        (concat!("xox", "p-"), 16),
-        (concat!("h", "f_"), 16),
-        (concat!("np", "m_"), 16),
-        (concat!("AI", "za"), 16),
-        (concat!("s", "k-"), 16),
-        (concat!("sk_", "live_"), 16),
-        (concat!("sk_", "test_"), 16),
-        (concat!("AK", "IA"), 16),
-        (concat!("AS", "IA"), 16),
-    ];
-
-    let mut result = String::with_capacity(out.len());
-    let mut i = 0usize;
-    while i < out.len() {
-        let remaining = &out[i..];
-        if remaining
-            .as_bytes()
-            .get(..7)
-            .is_some_and(|b| b.eq_ignore_ascii_case(b"bearer "))
-        {
-            let after_bearer = &remaining[7..];
-            let token_len: usize = after_bearer
-                .chars()
-                .take_while(|c| is_bearer_token_char(*c))
-                .map(char::len_utf8)
-                .sum();
-            if token_len >= 20 {
-                result.push_str("Bearer [REDACTED]");
-                i += 7 + token_len;
-                continue;
-            }
-        }
-        if let Some((prefix, min_len)) = prefixes.iter().find(|(p, _)| remaining.starts_with(p)) {
-            let after_prefix = &remaining[prefix.len()..];
-            let token_len: usize = after_prefix
-                .chars()
-                .take_while(|c| is_token_char(*c))
-                .map(char::len_utf8)
-                .sum();
-            if token_len >= *min_len {
-                result.push_str("[REDACTED]");
-                i += prefix.len() + token_len;
-                continue;
-            }
-        }
-        let ch = remaining.chars().next().unwrap();
-        result.push(ch);
-        i += ch.len_utf8();
-    }
-
-    redact_kv_secrets(&result)
-}
-
-fn ai_history_path() -> Result<PathBuf, String> {
-    let dir = dirs::config_dir().ok_or_else(|| "Unable to resolve config directory".to_string())?;
-    Ok(dir.join("warp-term").join("ai_history.json"))
-}
-
-fn sanitize_ai_history_entry(mut entry: AiHistoryEntry) -> Result<AiHistoryEntry, String> {
-    if !matches!(entry.mode.as_str(), "enhance" | "cmd" | "ask") {
-        return Err("Invalid AI history mode".to_string());
-    }
-    let id_trimmed: String = entry.id.trim().chars().take(64).collect();
-    if id_trimmed.is_empty() {
-        return Err("AI history id must not be empty".to_string());
-    }
-    let backend_trimmed: String = entry.backend.trim().chars().take(32).collect();
-    let prompt_trimmed = entry.prompt.trim();
-    let response_trimmed = entry.response.trim();
-    if prompt_trimmed.is_empty() || response_trimmed.is_empty() {
-        return Err("AI history prompt and response must not be empty".to_string());
-    }
-    entry.id = id_trimmed;
-    entry.backend = if backend_trimmed.is_empty() {
-        "unknown".to_string()
-    } else {
-        backend_trimmed
-    };
-    // Redact before truncating so boundary-crossing secrets keep their full markers.
-    entry.prompt = redact_ai_secrets(prompt_trimmed)
-        .chars()
-        .take(MAX_AI_PROMPT_CHARS)
-        .collect();
-    entry.response = redact_ai_secrets(response_trimmed)
-        .chars()
-        .take(MAX_AI_RESPONSE_CHARS)
-        .collect();
-    Ok(entry)
-}
-
-fn load_ai_history_list() -> Vec<AiHistoryEntry> {
-    let Ok(path) = ai_history_path() else {
-        return Vec::new();
-    };
-    match fs::symlink_metadata(&path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || meta.len() > MAX_AI_HISTORY_BYTES as u64 {
-                return Vec::new();
-            }
-        }
-        Err(_) => return Vec::new(),
-    }
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<AiHistoryEntry>>(&raw).unwrap_or_default()
-}
-
-fn save_ai_history_list(entries: &[AiHistoryEntry]) -> Result<(), String> {
-    let path = ai_history_path()?;
-    let json = serde_json::to_string(entries).map_err(|e| format!("Failed to serialize AI history: {e}"))?;
-    if json.len() > MAX_AI_HISTORY_BYTES {
-        return Err("AI history exceeds size limit".to_string());
-    }
-    write_private_file(&path, &json)
-}
-
-#[tauri::command]
-pub async fn load_ai_history() -> Vec<AiHistoryEntry> {
-    tauri::async_runtime::spawn_blocking(load_ai_history_list)
-        .await
-        .unwrap_or_default()
-}
-
-fn apply_ai_history_append(
-    mut entries: Vec<AiHistoryEntry>,
-    entry: AiHistoryEntry,
-) -> Result<Vec<AiHistoryEntry>, String> {
-    let sanitized = sanitize_ai_history_entry(entry)?;
-    entries.retain(|e| !(e.mode == sanitized.mode && e.prompt == sanitized.prompt));
-    entries.insert(0, sanitized);
-    entries.truncate(MAX_AI_HISTORY_ITEMS);
-    while entries.len() > 1
-        && serde_json::to_vec(&entries)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX)
-            > MAX_AI_HISTORY_BYTES
-    {
-        entries.pop();
-    }
-    Ok(entries)
-}
-
-#[tauri::command]
-pub async fn append_ai_history(entry: AiHistoryEntry) -> Result<Vec<AiHistoryEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entries = apply_ai_history_append(load_ai_history_list(), entry)?;
-        save_ai_history_list(&entries)?;
-        Ok(entries)
-    })
-    .await
-    .map_err(|e| format!("AI history task failed: {e}"))?
-}
-
-fn apply_ai_history_delete(
-    mut entries: Vec<AiHistoryEntry>,
-    id: Option<&str>,
-) -> Vec<AiHistoryEntry> {
-    match id {
-        Some(target) => {
-            entries.retain(|e| e.id != target);
-            entries
-        }
-        None => Vec::new(),
-    }
-}
-
-#[tauri::command]
-pub async fn delete_ai_history_entry(id: Option<String>) -> Result<Vec<AiHistoryEntry>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let entries = match id.as_deref() {
-            Some(target) => apply_ai_history_delete(load_ai_history_list(), Some(target)),
-            None => apply_ai_history_delete(Vec::new(), None),
-        };
-        save_ai_history_list(&entries)?;
-        Ok(entries)
-    })
-    .await
-    .map_err(|e| format!("AI history task failed: {e}"))?
-}
 
 #[cfg(test)]
 mod tests {
@@ -965,112 +646,6 @@ mod tests {
         assert_eq!(normalize_shortcut_combo("new_tab", "Ctrl+\u{00e9}"), None);
     }
 
-    #[test]
-    fn redact_ai_secrets_masks_pem_private_key_block() {
-        let key_word = concat!("PRIVATE", " KEY");
-        let mut pem_block = String::from("-----BEGIN RSA ");
-        pem_block.push_str(key_word);
-        pem_block.push_str("-----\nMIIBogIBAAKC\n-----END RSA ");
-        pem_block.push_str(key_word);
-        pem_block.push_str("-----");
-        let input = format!("here is a key: {pem_block} done");
-        let redacted = redact_ai_secrets(&input);
-        assert!(redacted.contains("[REDACTED_KEY]"));
-        assert!(!redacted.contains("MIIBogIBAAKC"));
-    }
-
-    #[test]
-    fn redact_ai_secrets_masks_token_prefixes_and_bearer() {
-        let token = format!("{}{}", concat!("gh", "p_"), "a".repeat(20));
-        let bearer = format!("Bearer {}", "b".repeat(25));
-        let input = format!("token={token} header={bearer}");
-        let redacted = redact_ai_secrets(&input);
-        assert!(redacted.contains("[REDACTED]"));
-        assert!(redacted.contains("Bearer [REDACTED]"));
-        assert!(!redacted.contains(&"a".repeat(20)));
-        assert!(!redacted.contains(&"b".repeat(25)));
-    }
-
-    #[test]
-    fn redact_ai_secrets_leaves_short_tokens_untouched() {
-        let token = format!("{}{}", concat!("gh", "p_"), "a".repeat(10));
-        let input = format!("short token {token} here");
-        assert_eq!(redact_ai_secrets(&input), input);
-    }
-
-    #[test]
-    fn ai_history_sanitize_rejects_invalid_mode_and_empty_fields() {
-        let base = AiHistoryEntry {
-            id: "1".to_string(),
-            mode: "bogus".to_string(),
-            prompt: "hi".to_string(),
-            response: "there".to_string(),
-            backend: "ollama".to_string(),
-            elapsed_ms: 10,
-            created_at: 0,
-        };
-        assert!(sanitize_ai_history_entry(base).is_err());
-
-        let empty_prompt = AiHistoryEntry {
-            id: "2".to_string(),
-            mode: "ask".to_string(),
-            prompt: "   ".to_string(),
-            response: "there".to_string(),
-            backend: "ollama".to_string(),
-            elapsed_ms: 10,
-            created_at: 0,
-        };
-        assert!(sanitize_ai_history_entry(empty_prompt).is_err());
-    }
-
-    #[test]
-    fn ai_history_sanitize_truncates_and_redacts() {
-        let token = format!("{}{}", concat!("AI", "za"), "x".repeat(20));
-        let entry = AiHistoryEntry {
-            id: "3".to_string(),
-            mode: "ask".to_string(),
-            prompt: format!("secret {token}"),
-            response: "z".repeat(MAX_AI_RESPONSE_CHARS + 500),
-            backend: "ollama".to_string(),
-            elapsed_ms: 10,
-            created_at: 0,
-        };
-        let sanitized = sanitize_ai_history_entry(entry).unwrap();
-        assert!(sanitized.prompt.contains("[REDACTED]"));
-        assert!(!sanitized.prompt.contains(&"x".repeat(20)));
-        assert_eq!(sanitized.response.chars().count(), MAX_AI_RESPONSE_CHARS);
-    }
-
-    #[test]
-    fn ai_history_append_dedupes_by_mode_and_prompt_and_caps_items() {
-        let temp = crate::installer::TempDirGuard::create().unwrap();
-        let path = temp.path().join("ai_history.json");
-
-        let mut entries: Vec<AiHistoryEntry> = Vec::new();
-        for i in 0..(MAX_AI_HISTORY_ITEMS + 5) {
-            let entry = AiHistoryEntry {
-                id: format!("id-{i}"),
-                mode: "ask".to_string(),
-                prompt: format!("prompt-{i}"),
-                response: "resp".to_string(),
-                backend: "ollama".to_string(),
-                elapsed_ms: 1,
-                created_at: i as u64,
-            };
-            entries.retain(|e: &AiHistoryEntry| !(e.mode == entry.mode && e.prompt == entry.prompt));
-            entries.insert(0, entry);
-            entries.truncate(MAX_AI_HISTORY_ITEMS);
-        }
-        assert_eq!(entries.len(), MAX_AI_HISTORY_ITEMS);
-        assert_eq!(entries[0].id, format!("id-{}", MAX_AI_HISTORY_ITEMS + 4));
-
-        let json = serde_json::to_string(&entries).unwrap();
-        write_private_file(&path, &json).unwrap();
-        let raw = fs::read_to_string(&path).unwrap();
-        let loaded: Vec<AiHistoryEntry> = serde_json::from_str(&raw).unwrap();
-        assert_eq!(loaded.len(), MAX_AI_HISTORY_ITEMS);
-        assert_eq!(loaded[0].id, entries[0].id);
-    }
 
     #[test]
     fn partial_json_uses_defaults() {
@@ -1136,7 +711,7 @@ mod tests {
     fn atomic_private_write_replaces_existing_file_cleanly() {
         let temp = crate::installer::TempDirGuard::create().unwrap();
         let path = temp.path().join("config.json");
-        write_private_file(&path, "{\"v\":1}").unwrap();
+        write_private_atomic(&path, "{\"v\":1}").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "{\"v\":1}");
         #[cfg(unix)]
         {
@@ -1144,7 +719,7 @@ mod tests {
             assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
 
-        write_private_file(&path, "{\"v\":2}").unwrap();
+        write_private_atomic(&path, "{\"v\":2}").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "{\"v\":2}");
         #[cfg(unix)]
         {
@@ -1168,7 +743,7 @@ mod tests {
         fs::write(&real, "{\"keep\":true}").unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        let err = write_private_file(&link, "{\"overwrite\":true}").unwrap_err();
+        let err = write_private_atomic(&link, "{\"overwrite\":true}").unwrap_err();
         assert!(err.contains("symlink"));
         assert_eq!(fs::read_to_string(&real).unwrap(), "{\"keep\":true}");
     }
@@ -1240,6 +815,28 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_cases_match_shared_cross_language_fixture() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../scripts/fixtures/shortcuts-cases.json"))
+                .unwrap();
+        let valid = fixture["valid"].as_array().unwrap();
+        let invalid = fixture["invalid"].as_array().unwrap();
+        assert!(!valid.is_empty() && !invalid.is_empty());
+        for case in valid {
+            let (action, input) = (case["action"].as_str().unwrap(), case["input"].as_str().unwrap());
+            assert_eq!(
+                normalize_shortcut_combo(action, input).as_deref(),
+                Some(case["expected"].as_str().unwrap()),
+                "valid case {action} {input:?}"
+            );
+        }
+        for case in invalid {
+            let (action, input) = (case["action"].as_str().unwrap(), case["input"].as_str().unwrap());
+            assert_eq!(normalize_shortcut_combo(action, input), None, "invalid case {action} {input:?}");
+        }
+    }
+
+    #[test]
     fn normalize_shortcut_combo_trims_segments() {
         assert_eq!(
             normalize_shortcut_combo("search_terminal", " Ctrl + Shift + F "),
@@ -1280,154 +877,4 @@ mod tests {
         assert!(parsed_bad["exported_at"].as_str().unwrap().parse::<u64>().is_ok());
     }
 
-    #[test]
-    fn redact_ai_secrets_handles_boundary_crossing_pem_and_unclosed_header() {
-        let key_word = concat!("PRIVATE", " KEY");
-        let mut begin = String::from("-----BEG");
-        begin.push_str("IN RSA ");
-        begin.push_str(key_word);
-        begin.push_str("-----\n");
-        let mut end = String::from("\n-----E");
-        end.push_str("ND RSA ");
-        end.push_str(key_word);
-        end.push_str("-----");
-
-        let pad = "x".repeat(MAX_AI_PROMPT_CHARS - 20);
-        let secret_body = "SUPERSECRETKEYDATA12345";
-        let prompt = format!("{pad}{begin}{secret_body}{end}");
-        let entry = AiHistoryEntry {
-            id: "pem-boundary".to_string(),
-            mode: "ask".to_string(),
-            prompt,
-            response: "ok".to_string(),
-            backend: "ollama".to_string(),
-            elapsed_ms: 1,
-            created_at: 0,
-        };
-        let sanitized = sanitize_ai_history_entry(entry).unwrap();
-        assert!(!sanitized.prompt.contains("SUPERSECRET"));
-        assert!(!sanitized.prompt.contains("KEYDATA"));
-
-        let unclosed_prompt = format!("prefix {begin}{secret_body}\ntrailing secret bytes");
-        let redacted_unclosed = redact_ai_secrets(&unclosed_prompt);
-        assert_eq!(redacted_unclosed, "prefix [REDACTED_KEY]");
-
-        let tok_prefix = concat!("gh", "o_");
-        let tok_tail = "Q7z9M2p4R8w6T1v3";
-        let tok_pad = "y".repeat(MAX_AI_PROMPT_CHARS - 10);
-        let tok_entry = AiHistoryEntry {
-            id: "tok-boundary".to_string(),
-            mode: "ask".to_string(),
-            prompt: format!("{tok_pad}{tok_prefix}{tok_tail}"),
-            response: "ok".to_string(),
-            backend: "ollama".to_string(),
-            elapsed_ms: 1,
-            created_at: 0,
-        };
-        let tok_sanitized = sanitize_ai_history_entry(tok_entry).unwrap();
-        assert!(!tok_sanitized.prompt.contains("Q7z9"));
-        assert!(!tok_sanitized.prompt.contains(tok_prefix));
-    }
-
-    #[test]
-    fn redact_ai_secrets_masks_bearer_variants_prefixes_and_kv_assignments() {
-        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc+def/ghi=jkl_mno-pqr";
-        let kv_key = "my_secret_api_value_123";
-        let kv_pass = "hunter22_extra";
-        let extra_tokens = [
-            format!("{}{}", concat!("gh", "u_"), "1".repeat(16)),
-            format!("{}{}", concat!("gh", "s_"), "2".repeat(16)),
-            format!("{}{}", concat!("gh", "r_"), "3".repeat(16)),
-            format!("{}{}", concat!("gl", "pat-"), "4".repeat(16)),
-            format!("{}{}", concat!("xox", "b-"), "5".repeat(16)),
-            format!("{}{}", concat!("xox", "p-"), "6".repeat(16)),
-            format!("{}{}", concat!("h", "f_"), "7".repeat(16)),
-            format!("{}{}", concat!("np", "m_"), "8".repeat(16)),
-            format!("{}{}", concat!("AS", "IA"), "9".repeat(16)),
-            format!("{}{}", concat!("sk_", "live_"), "a".repeat(16)),
-            format!("{}{}", concat!("sk_", "test_"), "b".repeat(16)),
-        ];
-        let input = format!(
-            "auth=bEaReR {jwt} api_key={kv_key} \"password\": \"{kv_pass}\" passwd=short {}",
-            extra_tokens.join(" ")
-        );
-        let redacted = redact_ai_secrets(&input);
-        assert!(redacted.contains("Bearer [REDACTED]"));
-        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
-        assert!(!redacted.contains("jkl_mno-pqr"));
-        assert!(redacted.contains("api_key=[REDACTED]"));
-        assert!(!redacted.contains(kv_key));
-        assert!(redacted.contains("\"password\": \"[REDACTED]\""));
-        assert!(!redacted.contains(kv_pass));
-        assert!(redacted.contains("passwd=short"));
-        for tok in &extra_tokens {
-            assert!(!redacted.contains(tok), "leaked token {tok}");
-        }
-        assert_eq!(redact_ai_secrets("api_key=[REDACTED]"), "api_key=[REDACTED]");
-    }
-
-    #[test]
-    fn apply_ai_history_append_caps_bytes_and_metadata_lengths() {
-        let mut entries = Vec::new();
-        // 4-byte emoji UTF-8 makes each full response ~24 KB in JSON, exceeding 512 KB well before 50 items.
-        for i in 0..30 {
-            let entry = AiHistoryEntry {
-                id: format!("id-{i}-{}", "x".repeat(100)),
-                mode: "ask".to_string(),
-                prompt: format!("prompt-{i}-{}", "🔥".repeat(MAX_AI_PROMPT_CHARS - 20)),
-                response: "🚀".repeat(MAX_AI_RESPONSE_CHARS),
-                backend: if i == 29 {
-                    "   ".to_string()
-                } else {
-                    "b".repeat(60)
-                },
-                elapsed_ms: 1,
-                created_at: i as u64,
-            };
-            entries = apply_ai_history_append(entries, entry).unwrap();
-        }
-        assert!(entries.len() > 1);
-        assert!(entries.len() < 30);
-        let total_bytes = serde_json::to_vec(&entries).unwrap().len();
-        assert!(total_bytes <= MAX_AI_HISTORY_BYTES);
-        assert_eq!(entries[0].id.chars().count(), 64);
-        assert_eq!(entries[0].backend, "unknown");
-        assert_eq!(entries[1].backend.chars().count(), 32);
-
-        let empty_id = AiHistoryEntry {
-            id: "   ".to_string(),
-            mode: "ask".to_string(),
-            prompt: "hi".to_string(),
-            response: "there".to_string(),
-            backend: "ollama".to_string(),
-            elapsed_ms: 1,
-            created_at: 0,
-        };
-        assert!(apply_ai_history_append(entries, empty_id).is_err());
-    }
-
-    #[test]
-    fn apply_ai_history_delete_removes_single_id_or_clears_all() {
-        let mk = |id: &str| AiHistoryEntry {
-            id: id.to_string(),
-            mode: "ask".to_string(),
-            prompt: format!("p-{id}"),
-            response: format!("r-{id}"),
-            backend: "ollama".to_string(),
-            elapsed_ms: 1,
-            created_at: 0,
-        };
-        let list = vec![mk("a"), mk("b"), mk("c")];
-
-        let after_single = apply_ai_history_delete(list, Some("b"));
-        let ids: Vec<&str> = after_single.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["a", "c"]);
-
-        let after_missing = apply_ai_history_delete(after_single, Some("missing"));
-        let ids_missing: Vec<&str> = after_missing.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids_missing, vec!["a", "c"]);
-
-        let after_clear = apply_ai_history_delete(after_missing, None);
-        assert!(after_clear.is_empty());
-    }
 }

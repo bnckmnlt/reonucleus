@@ -1,6 +1,6 @@
 [package]
 name = "warp-term"
-version = "0.3.8"
+version = "0.3.9"
 edition = "2021"
 description = "Compact, fast, cross-platform Rust + Tauri terminal with UniClipboard/Warp UI, panes, sessions, and AI"
 
@@ -19,3 +19,8 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+[profile.release-local]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

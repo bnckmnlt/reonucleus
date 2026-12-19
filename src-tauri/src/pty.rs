@@ -2,7 +2,7 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -10,7 +10,8 @@ use tauri::{AppHandle, Emitter, State};
 
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    // Feeds the dedicated writer thread; dropping it (session teardown) stops that thread.
+    write_tx: SyncSender<Vec<u8>>,
     child: Box<dyn Child + Send + Sync>,
     pid: Option<u32>,
     osc_cwd: Arc<Mutex<Option<String>>>,
@@ -18,9 +19,9 @@ struct PtySession {
     last_size: (u16, u16),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct PtyManager {
-    sessions: Mutex<HashMap<String, PtySession>>,
+    sessions: Arc<Mutex<HashMap<String, PtySession>>>,
 }
 
 impl PtyManager {
@@ -83,7 +84,7 @@ fn is_valid_windows_target_pid(pid: Option<u32>, self_pid: u32) -> Option<u32> {
 fn terminate_pty_session(session: PtySession, wait_inline: bool) {
     let PtySession {
         master,
-        writer,
+        write_tx,
         child,
         pid,
         ..
@@ -92,9 +93,9 @@ fn terminate_pty_session(session: PtySession, wait_inline: bool) {
     #[cfg(unix)]
     let fg_pgid = master.process_group_leader();
 
-    // Drop master/writer first so foreground shells/TUIs observe PTY hangup promptly.
+    // Drop master/writer queue first so foreground shells/TUIs observe PTY hangup promptly.
     drop(master);
-    drop(writer);
+    drop(write_tx);
 
     let kill_tree_and_reap = move || {
         #[cfg(unix)]
@@ -172,9 +173,26 @@ fn resize_decision(current: (u16, u16), rows: u16, cols: u16) -> Option<(u16, u1
 }
 
 #[tauri::command]
-pub fn pty_spawn(
+pub async fn pty_spawn(
     app: AppHandle,
     state: State<'_, PtyManager>,
+    id: String,
+    rows: u16,
+    cols: u16,
+    shell: Option<String>,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pty_spawn_sync(app, &manager, id, rows, cols, shell, cwd)
+    })
+    .await
+    .map_err(|e| format!("spawn task failed: {e}"))?
+}
+
+fn pty_spawn_sync(
+    app: AppHandle,
+    state: &PtyManager,
     id: String,
     rows: u16,
     cols: u16,
@@ -271,7 +289,7 @@ pub fn pty_spawn(
 
     let session = PtySession {
         master: pair.master,
-        writer: Arc::new(Mutex::new(writer)),
+        write_tx: spawn_ordered_pty_writer(writer)?,
         child,
         pid,
         osc_cwd,
@@ -279,11 +297,12 @@ pub fn pty_spawn(
         last_size: (rows.max(1), cols.max(1)),
     };
 
-    {
+    let replaced = {
         let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = sessions.insert(id.clone(), session) {
-            terminate_pty_session(old, false);
-        }
+        sessions.insert(id.clone(), session)
+    };
+    if let Some(old) = replaced {
+        terminate_pty_session(old, false);
     }
 
     let (tx, rx) = sync_channel::<Vec<u8>>(64);
@@ -367,25 +386,57 @@ pub fn pty_spawn(
     Ok(())
 }
 
-fn write_pty_chunked(
-    writer: &Arc<Mutex<Box<dyn Write + Send>>>,
-    bytes: &[u8],
-) -> Result<(), String> {
+const PTY_WRITE_CHUNK: usize = 2048;
+
+fn write_pty_chunked_raw(writer: &mut dyn Write, bytes: &[u8]) -> Result<(), String> {
+    let multi_chunk = bytes.len() > PTY_WRITE_CHUNK;
+    for (idx, chunk) in bytes.chunks(PTY_WRITE_CHUNK).enumerate() {
+        if multi_chunk && idx > 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
+        writer
+            .write_all(chunk)
+            .map_err(|e| format!("write failed: {e}"))?;
+        writer.flush().map_err(|e| format!("flush failed: {e}"))?;
+    }
+    Ok(())
+}
+
+const PTY_WRITE_QUEUE_CAP: usize = 512;
+
+/// Owns `writer` on a dedicated thread so every payload (multi-chunk pastes included) reaches
+/// the PTY in exact FIFO send order. The thread ends when all senders drop or a write fails.
+fn spawn_ordered_pty_writer(
+    mut writer: Box<dyn Write + Send>,
+) -> Result<SyncSender<Vec<u8>>, String> {
+    let (tx, rx) = sync_channel::<Vec<u8>>(PTY_WRITE_QUEUE_CAP);
+    thread::Builder::new()
+        .name("pty-writer".to_string())
+        .spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                if write_pty_chunked_raw(&mut *writer, &bytes).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(|e| format!("failed to spawn pty writer thread: {e}"))?;
+    Ok(tx)
+}
+
+/// Queues bytes for the session's writer. `try_send` is a non-blocking O(1) bounded push, so
+/// doing it under the sessions lock fixes FIFO order without risking lock stalls or unbounded RAM.
+fn send_to_session(manager: &PtyManager, id: &str, bytes: Vec<u8>) -> Result<(), String> {
+    let sessions = manager.sessions.lock().map_err(|e| e.to_string())?;
+    let session = sessions
+        .get(id)
+        .ok_or_else(|| format!("unknown pty session: {id}"))?;
     if bytes.is_empty() {
         return Ok(());
     }
-    let multi_chunk = bytes.len() > 2048;
-    for (idx, chunk) in bytes.chunks(2048).enumerate() {
-        if multi_chunk && idx > 0 {
-            thread::sleep(std::time::Duration::from_millis(1));
-        }
-        let mut guard = writer.lock().map_err(|e| e.to_string())?;
-        guard
-            .write_all(chunk)
-            .map_err(|e| format!("write failed: {e}"))?;
-        guard.flush().map_err(|e| format!("flush failed: {e}"))?;
-    }
-    Ok(())
+    session.write_tx.try_send(bytes).map_err(|err| match err {
+        TrySendError::Full(_) => "pty input queue full".to_string(),
+        TrySendError::Disconnected(_) => "pty writer closed".to_string(),
+    })
 }
 
 #[tauri::command]
@@ -394,16 +445,7 @@ pub async fn pty_write(
     id: String,
     data: String,
 ) -> Result<(), String> {
-    let writer = {
-        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        let session = sessions
-            .get(&id)
-            .ok_or_else(|| format!("unknown pty session: {id}"))?;
-        Arc::clone(&session.writer)
-    };
-    tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, data.as_bytes()))
-        .await
-        .map_err(|e| format!("write task failed: {e}"))?
+    send_to_session(&state, &id, data.into_bytes())
 }
 
 #[cfg(target_os = "linux")]
@@ -657,7 +699,8 @@ pub async fn pty_paste(
     is_tui: bool,
     bracketed: bool,
 ) -> Result<String, String> {
-    let (interactive_cli, shell_pid, writer) = {
+    let manager = state.inner().clone();
+    let (interactive_cli, shell_pid) = {
         let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
         let session = sessions
             .get(&id)
@@ -665,14 +708,13 @@ pub async fn pty_paste(
         (
             is_tui || session_has_foreground_child(session),
             session.pid,
-            Arc::clone(&session.writer),
         )
     };
 
     tauri::async_runtime::spawn_blocking(move || {
         match crate::tools::read_clipboard_for_paste(interactive_cli, shell_pid)? {
             crate::tools::ClipboardPasteAction::SendCtrlV => {
-                write_pty_chunked(&writer, b"\x16")?;
+                send_to_session(&manager, &id, vec![0x16])?;
                 Ok("cli_image".to_string())
             }
             crate::tools::ClipboardPasteAction::PasteText(raw) => {
@@ -685,7 +727,7 @@ pub async fn pty_paste(
                 } else {
                     sanitized
                 };
-                write_pty_chunked(&writer, payload.as_bytes())?;
+                send_to_session(&manager, &id, payload.into_bytes())?;
                 Ok("text".to_string())
             }
             crate::tools::ClipboardPasteAction::Empty => Ok("empty".to_string()),
@@ -725,7 +767,8 @@ pub async fn pty_jump_dir(
         return Ok("empty".to_string());
     }
 
-    let (interactive_cli, shell_cmd, writer, osc_cwd) = {
+    let manager = state.inner().clone();
+    let (interactive_cli, shell_cmd, osc_cwd) = {
         let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
         let session = sessions
             .get(&id)
@@ -733,7 +776,6 @@ pub async fn pty_jump_dir(
         (
             is_tui || session_has_foreground_child(session),
             session.shell_cmd.clone(),
-            Arc::clone(&session.writer),
             Arc::clone(&session.osc_cwd),
         )
     };
@@ -745,9 +787,7 @@ pub async fn pty_jump_dir(
         } else {
             formatted
         };
-        tauri::async_runtime::spawn_blocking(move || write_pty_chunked(&writer, payload.as_bytes()))
-            .await
-            .map_err(|e| format!("jump_dir task failed: {e}"))??;
+        send_to_session(&manager, &id, payload.into_bytes())?;
         Ok("inserted".to_string())
     } else {
         if let Ok(mut guard) = osc_cwd.lock() {
@@ -755,7 +795,7 @@ pub async fn pty_jump_dir(
         }
         let cmd = format_shell_cd_command(&shell_cmd, &clean);
         tauri::async_runtime::spawn_blocking(move || {
-            write_pty_chunked(&writer, cmd.as_bytes())?;
+            send_to_session(&manager, &id, cmd.into_bytes())?;
             if let Some(zbin) = crate::tools::resolve_tool_binary("zoxide") {
                 let mut zcmd = std::process::Command::new(zbin);
                 zcmd.args(["add", &clean]);
@@ -774,7 +814,7 @@ pub async fn pty_jump_dir(
 }
 
 #[tauri::command]
-pub fn pty_restart(
+pub async fn pty_restart(
     app: AppHandle,
     state: State<'_, PtyManager>,
     id: String,
@@ -783,18 +823,22 @@ pub fn pty_restart(
     shell: Option<String>,
     cwd: Option<String>,
 ) -> Result<(), String> {
-    let saved_cwd = {
-        let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        if let Some(old) = sessions.remove(&id) {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let old = manager
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .remove(&id);
+        let saved_cwd = old.and_then(|old| {
             let cwd_copy = old.osc_cwd.lock().ok().and_then(|g| g.clone());
             terminate_pty_session(old, false);
             cwd_copy
-        } else {
-            None
-        }
-    };
-    let effective_cwd = cwd.or(saved_cwd);
-    pty_spawn(app, state, id, rows, cols, shell, effective_cwd)
+        });
+        pty_spawn_sync(app, &manager, id, rows, cols, shell, cwd.or(saved_cwd))
+    })
+    .await
+    .map_err(|e| format!("restart task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -831,12 +875,21 @@ pub fn pty_resize(
 }
 
 #[tauri::command]
-pub fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-    if let Some(session) = sessions.remove(&id) {
-        terminate_pty_session(session, false);
-    }
-    Ok(())
+pub async fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), String> {
+    let manager = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let removed = manager
+            .sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .remove(&id);
+        if let Some(session) = removed {
+            terminate_pty_session(session, false);
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("kill task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -999,6 +1052,46 @@ fn decode_utf8_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedSink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn ordered_pty_writer_preserves_fifo_across_chunked_pastes_and_keystrokes() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let tx = spawn_ordered_pty_writer(Box::new(SharedSink(Arc::clone(&out)))).unwrap();
+
+        let paste: Vec<u8> = (0..10_240usize).map(|i| b'A' + (i % 26) as u8).collect();
+        tx.send(paste.clone()).unwrap();
+        let keys = b"0123456789".to_vec();
+        let key_tx = tx.clone();
+        let key_bytes = keys.clone();
+        thread::spawn(move || {
+            for b in key_bytes {
+                key_tx.send(vec![b]).unwrap();
+            }
+        })
+        .join()
+        .unwrap();
+        drop(tx);
+
+        let expected: Vec<u8> = paste.into_iter().chain(keys).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while out.lock().unwrap().len() < expected.len() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(*out.lock().unwrap() == expected, "pty bytes interleaved or lost");
+    }
+
     #[test]
     fn resize_decision_skips_when_size_unchanged() {
         assert_eq!(resize_decision((80, 24), 80, 24), None);
@@ -1136,7 +1229,7 @@ mod tests {
 
         let session = PtySession {
             master: pair.master,
-            writer: Arc::new(Mutex::new(writer)),
+            write_tx: spawn_ordered_pty_writer(writer).unwrap(),
             child,
             pid,
             osc_cwd: Arc::new(Mutex::new(None)),

@@ -67,23 +67,24 @@ Reonucleus supports both zero-subscription local inference and existing develope
 ## Architecture
 
 ```text
-React 18 + TypeScript Desktop UI (Vite 6 + @xterm/xterm 5.5 + FitAddon + SearchAddon)
+React 18 + TypeScript Desktop UI (Vite 6 + @xterm/xterm 5.5 + CanvasAddon + FitAddon + SearchAddon)
   ├── Frameless Shell & Split Layout     (src/App.tsx, src/treeUtils.ts, src/themes.ts, src/shortcuts.ts)
-  ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx, src/unicode15.ts — Unicode 15, Mode 2026 & TUI selection)
+  ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx, src/unicode15.ts — CanvasAddon, Unicode 15 & Mode 2026)
   ├── Floating Navigation & AI Overlays  (QuickOverlay.tsx, AiCommandBar.tsx, TerminalContextMenu.tsx, Select.tsx)
   ├── Lazy-Loaded Desktop Modals & Guard (SettingsModal.tsx, OnboardingModal.tsx, ErrorBoundary.tsx)
-  └── Typed Dual-Runtime IPC Bridge      (src/tauriBridge.ts — Tauri v2 invoke/listen + browser preview fallback)
+  └── Typed Dual-Runtime IPC Bridge      (src/tauriBridge.ts + DEV-only tree-shaken src/tauriPreviewMock.ts)
         │
         ▼
 Tauri v2 Native Rust Core (src-tauri/src/ — ~5.3 MB LTO-stripped release binary)
   ├── main.rs         (Tauri v2 command router, Linux --set-default/--restore-default flags, .old cleanup)
-  ├── pty.rs          (portable-pty Unix PTY / Windows ConPTY, 0ms/3ms coalescer, guarded killpg/taskkill, pty_copy_text)
+  ├── pty.rs          (portable-pty Unix PTY / Windows ConPTY, ordered FIFO writer queue, 0ms/3ms coalescer, guarded killpg/taskkill)
   ├── ai.rs           (Local Ollama HTTP/CLI + agy/claude backends, prompt modes & model validation)
+  ├── ai_history.rs   (Mutex-serialized atomic 0o600 ai_history.json, O(n) 512 KB byte cap, PEM/JWT/token/kv secret redaction)
   ├── tools.rs        (Tool & Ollama service detection, Wayland/X11/Windows clipboard & 0o600 image paste, CLI copy sanitizer)
   ├── installer.rs    (Headless Linux & PowerShell 5.1+ installer, TUI events, SHA-256 IPv4 OCI & GitHub archive verifier)
   ├── updater.rs      (Pure-Rust FIPS 180-4 SHA-256 verifier, ELF/PE header guard, atomic swap & terminal-only relaunch)
   ├── history.rs      (2 MB tail-safe Bash/Zsh/PSReadLine history, zoxide, bounded 1.8s / 2,500-dir $HOME walker)
-  ├── config.rs       (Atomic 0o600 config.json, sessions.json & secret-redacted ai_history.json, shortcut JSON export, allowlists)
+  ├── config.rs       (Mutex-serialized async 0o600 config.json & sessions.json persistence, shortcut JSON export, allowlists)
   └── proc_util.rs    (Off-thread timeout-guarded subprocess runner with capped pipes & CREATE_NO_WINDOW)
 ```
 
@@ -139,7 +140,8 @@ npm run install:local
 | `npm run dev` | Start Vite frontend development preview server on port `1420` |
 | `npm run build` | Type-check (`tsc --noEmit`) and build production frontend bundle into `dist/` |
 | `npm run check` | Auto-configure `.githooks` and run repo/security invariants, `tsc --noEmit`, `node scripts/test-frontend.mjs`, `cargo test --locked`, and `cargo clippy --all-targets -- -D warnings` |
-| `npm run install:local` | Build frontend + LTO Rust release binary and atomically swap `~/.local/bin/reonucleus` |
+| `npm run install:local` | Build frontend + fat-LTO Rust release binary and atomically swap `~/.local/bin/reonucleus` |
+| `npm run install:local:fast` | Build frontend + thin-LTO (`release-local`) Rust binary for fast local iteration |
 
 ---
 
@@ -176,5 +178,5 @@ npm run install:local
 - **[Brand &amp; Design System Guidelines](./docs/BRAND_GUIDELINES.md)** — Split Nucleus vector lockups (`.design/logo/`), `ui-sdk.dev × Warp` semantic color tokens, 8 WCAG AA themes, and typography scale.
 - **[Security Policy](./SECURITY.md)** — Tauri CSP, bracketed-paste sanitization, owner-only file &amp; cache isolation, SHA-256 self-update verification, and vulnerability reporting.
 - **[Contributing Guide](./CONTRIBUTING.md)** — Linux &amp; Windows setup, cross-platform `#[cfg]` and UI performance rules, and pre-PR checks (`npm run check`).
-- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.8`).
+- **[Changelog](./CHANGELOG.md)** — Structured release history (`v0.1.0` &rarr; `v0.3.9`).
 - **[License](./LICENSE)** — Released under the MIT License.

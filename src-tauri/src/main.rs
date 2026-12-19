@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod ai_history;
 mod config;
 mod history;
 mod installer;
@@ -179,9 +180,9 @@ fn main() {
             config::load_sessions,
             config::save_sessions,
             config::export_shortcuts_file,
-            config::load_ai_history,
-            config::append_ai_history,
-            config::delete_ai_history_entry,
+            ai_history::load_ai_history,
+            ai_history::append_ai_history,
+            ai_history::delete_ai_history_entry,
             tools::check_tools,
             tools::list_shells,
             installer::install_tools,

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
+import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
@@ -8,6 +9,7 @@ import {
   isAiCliLaunchCommand,
   isAiCliTitle,
   sanitizeCliCopyTextJs,
+  scanSyncOutputState,
   selectionHasAiCliMarkersJs,
 } from "../treeUtils";
 import {
@@ -45,6 +47,7 @@ interface RegisteredTerminal {
   term: Terminal;
   fit: FitAddon;
   search: SearchAddon;
+  canvas: CanvasAddon | null;
   sel: PaneSelectionState;
   title: string;
   launchedAiCli: boolean;
@@ -122,6 +125,8 @@ function composeSelectionText(entry: RegisteredTerminal): string {
 const terminalRegistry = new Map<string, RegisteredTerminal>();
 const pendingWrites = new Map<string, string[]>();
 const syncHoldSince = new Map<string, number>();
+const syncTail = new Map<string, string>();
+const syncActive = new Map<string, boolean>();
 let writeFlushRafId: number | null = null;
 let syncFallbackTimerId: number | null = null;
 const SYNC_MAX_HOLD_MS = 32;
@@ -141,10 +146,13 @@ function flushPendingWrites(): void {
     }
     const combined = chunks.length === 1 ? chunks[0] : chunks.join("");
     // Hold open DEC Mode 2026 synchronized frames briefly so TUIs update atomically without tearing.
-    const lastBegin = combined.lastIndexOf("\x1b[?2026h");
-    const lastEnd = combined.lastIndexOf("\x1b[?2026l");
-    const syncOpen = lastBegin !== -1 && lastBegin > lastEnd;
-    if (syncOpen) {
+    const scan = scanSyncOutputState(
+      syncTail.get(id) ?? "",
+      combined,
+      syncActive.get(id) ?? false
+    );
+    let timedOut = false;
+    if (scan.inSync) {
       const now = performance.now();
       const started = syncHoldSince.get(id) ?? now;
       if (!syncHoldSince.has(id)) {
@@ -157,9 +165,13 @@ function flushPendingWrites(): void {
         minRemainMs = minRemainMs === null ? remain : Math.min(minRemainMs, remain);
         continue;
       }
+      timedOut = true;
     }
     pendingWrites.delete(id);
     syncHoldSince.delete(id);
+    // Reset syncActive on timeout so an unclosed frame never stalls later echoes.
+    syncActive.set(id, timedOut ? false : scan.inSync);
+    syncTail.set(id, scan.nextTail);
     terminalRegistry.get(id)?.term.write(combined);
   }
   if (minRemainMs !== null) {
@@ -269,6 +281,8 @@ export async function restartTerminalPane(
 ): Promise<void> {
   pendingWrites.delete(id);
   syncHoldSince.delete(id);
+  syncTail.delete(id);
+  syncActive.delete(id);
   const entry = terminalRegistry.get(id);
   if (!entry) return;
   clearRetainedSelection(entry.sel);
@@ -367,10 +381,38 @@ interface TerminalPaneProps {
   isActive: boolean;
   isVisible: boolean;
   isSplit: boolean;
-  onFocus: () => void;
-  onCommandEntered: (cmd: string) => void;
+  onFocus: (paneId: string) => void;
+  onCommandEntered: (paneId: string, cmd: string) => void;
   onOpenContextMenu: (x: number, y: number, paneId: string) => void;
   initialCwd?: string | null;
+}
+
+function areTerminalPanePropsEqual(
+  prev: TerminalPaneProps,
+  next: TerminalPaneProps
+): boolean {
+  if (
+    prev.paneId !== next.paneId ||
+    prev.isActive !== next.isActive ||
+    prev.isVisible !== next.isVisible ||
+    prev.isSplit !== next.isSplit ||
+    (prev.initialCwd ?? null) !== (next.initialCwd ?? null) ||
+    prev.onFocus !== next.onFocus ||
+    prev.onCommandEntered !== next.onCommandEntered ||
+    prev.onOpenContextMenu !== next.onOpenContextMenu
+  ) {
+    return false;
+  }
+  return (
+    prev.config === next.config ||
+    (prev.config.preset === next.config.preset &&
+      prev.config.font_size === next.config.font_size &&
+      prev.config.font_family === next.config.font_family &&
+      prev.config.padding === next.config.padding &&
+      prev.config.cursor_style === next.config.cursor_style &&
+      prev.config.shell === next.config.shell &&
+      prev.config.tui_mouse_selection === next.config.tui_mouse_selection)
+  );
 }
 
 let activeDropPaneId: string | null = null;
@@ -473,7 +515,7 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
   }
 }
 
-export const TerminalPane: React.FC<TerminalPaneProps> = ({
+const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   paneId,
   config,
   isActive,
@@ -496,6 +538,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
   const lineBufferRef = useRef("");
   const onFocusRef = useRef(onFocus);
   const onCommandEnteredRef = useRef(onCommandEntered);
+  const onOpenContextMenuRef = useRef(onOpenContextMenu);
   const shellRef = useRef(config.shell);
   const initialCwdRef = useRef(initialCwd ?? null);
   initialCwdRef.current = initialCwd ?? null;
@@ -503,6 +546,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
   onFocusRef.current = onFocus;
   onCommandEnteredRef.current = onCommandEntered;
+  onOpenContextMenuRef.current = onOpenContextMenu;
   shellRef.current = config.shell;
   tuiMouseSelectionRef.current = config.tui_mouse_selection;
 
@@ -554,11 +598,22 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
     term.loadAddon(searchAddon);
     term.open(host);
 
+    let canvasAddon: CanvasAddon | null = null;
+    try {
+      canvasAddon = new CanvasAddon();
+      term.loadAddon(canvasAddon);
+      term.options.cursorBlink = false;
+    } catch {
+      canvasAddon?.dispose();
+      canvasAddon = null;
+    }
+
     const sel = createSelectionState();
     const entry: RegisteredTerminal = {
       term,
       fit: fitAddon,
       search: searchAddon,
+      canvas: canvasAddon,
       sel,
       title: "",
       launchedAiCli: false,
@@ -1142,7 +1197,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
               if (!isTerminalTui(paneId) && !viewportHasAiCliComposer(term)) {
                 entry.launchedAiCli = isAiCliLaunchCommand(submitted);
               }
-              onCommandEnteredRef.current(submitted);
+              onCommandEnteredRef.current(paneId, submitted);
             }
             lineBufferRef.current = "";
           } else if (ch === "\x7f" || ch === "\b") {
@@ -1158,7 +1213,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
 
     const textarea = host.querySelector("textarea");
     const handleTextareaFocus = () => {
-      onFocusRef.current();
+      onFocusRef.current(paneId);
     };
     textarea?.addEventListener("focus", handleTextareaFocus);
 
@@ -1202,8 +1257,19 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       dataDisposable.dispose();
       pendingWrites.delete(paneId);
       syncHoldSince.delete(paneId);
+      syncTail.delete(paneId);
+      syncActive.delete(paneId);
       terminalRegistry.delete(paneId);
-      term.dispose();
+      canvasAddon = null;
+      // Defer term.dispose() one macrotask so xterm Viewport's constructor setTimeout(syncScrollArea)
+      // runs before RenderService._renderer.value is cleared on StrictMode / instant unmount.
+      window.setTimeout(() => {
+        try {
+          term.dispose();
+        } catch {
+          // Ignore post-unmount renderer teardown errors
+        }
+      }, 0);
       spawnedRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1272,6 +1338,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       entry.term.options.fontSize = config.font_size;
       entry.term.options.fontFamily = resolvedFont;
       remeasureCharSize();
+      entry.canvas?.clearTextureAtlas();
     }
 
     let cancelled = false;
@@ -1311,6 +1378,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
         }
         try {
           remeasureCharSize();
+          entry.canvas?.clearTextureAtlas();
           entry.fit.fit();
           const stickNow =
             entry.term.buffer.active.viewportY >= entry.term.buffer.active.baseY ||
@@ -1372,7 +1440,7 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
       onDrop={(e) => e.preventDefault()}
       onMouseDown={() => {
         if (!isActive) {
-          onFocus();
+          onFocusRef.current(paneId);
         }
       }}
       data-pane-id={paneId}
@@ -1388,11 +1456,16 @@ export const TerminalPane: React.FC<TerminalPaneProps> = ({
             if (e.shiftKey) return;
             e.preventDefault();
             e.stopPropagation();
-            onFocus();
-            onOpenContextMenu(e.clientX, e.clientY, paneId);
+            onFocusRef.current(paneId);
+            onOpenContextMenuRef.current(e.clientX, e.clientY, paneId);
           }}
         />
       </div>
     </div>
   );
 };
+
+export const TerminalPane = React.memo(
+  TerminalPaneInner,
+  areTerminalPanePropsEqual
+);
