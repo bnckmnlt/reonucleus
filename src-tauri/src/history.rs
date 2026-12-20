@@ -2,6 +2,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 use std::time::{Duration, Instant};
 
 const MAX_HISTORY_ITEMS: usize = 2000;
@@ -113,16 +115,38 @@ fn read_tail_bytes(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+type HistoryCache = Mutex<Option<(Vec<(PathBuf, u64, SystemTime)>, Vec<String>)>>;
+static HISTORY_CACHE: HistoryCache = Mutex::new(None);
+
 #[tauri::command]
 pub async fn load_history() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
+        let paths = history_paths();
+        let sig: Vec<(PathBuf, u64, SystemTime)> = paths
+            .iter()
+            .filter_map(|p| {
+                let m = fs::metadata(p).ok()?;
+                Some((p.clone(), m.len(), m.modified().ok()?))
+            })
+            .collect();
+        if let Ok(g) = HISTORY_CACHE.lock() {
+            if let Some((s, v)) = g.as_ref() {
+                if *s == sig {
+                    return v.clone();
+                }
+            }
+        }
         let mut contents = Vec::new();
-        for path in history_paths() {
-            if let Ok(bytes) = read_tail_bytes(&path, MAX_HISTORY_BYTES) {
+        for path in &paths {
+            if let Ok(bytes) = read_tail_bytes(path, MAX_HISTORY_BYTES) {
                 contents.push(String::from_utf8_lossy(&bytes).into_owned());
             }
         }
-        collect_unique_newest_first(&contents, MAX_HISTORY_ITEMS)
+        let out = collect_unique_newest_first(&contents, MAX_HISTORY_ITEMS);
+        if let Ok(mut g) = HISTORY_CACHE.lock() {
+            *g = Some((sig, out.clone()));
+        }
+        out
     })
     .await
     .unwrap_or_default()
@@ -151,25 +175,32 @@ pub async fn load_zoxide_dirs() -> Vec<String> {
     .unwrap_or_default()
 }
 
-fn walk_home_entries(
+type WalkCache = Mutex<Option<(Instant, Vec<String>, Vec<String>)>>;
+static WALK_CACHE: WalkCache = Mutex::new(None);
+const WALK_CACHE_TTL: Duration = Duration::from_secs(15);
+
+fn walk_home_both(
     root: PathBuf,
-    want_dirs: bool,
-    max_results: usize,
+    max_dirs: usize,
+    max_files: usize,
     max_visited_dirs: usize,
     timeout: Duration,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let deadline = Instant::now() + timeout;
-    let mut results = Vec::new();
+    let mut dirs_out = Vec::new();
+    let mut files_out = Vec::new();
     let mut visited_dirs = 0usize;
     let mut stack = vec![(root, 0usize)];
 
     while let Some((dir, depth)) = stack.pop() {
-        if results.len() >= max_results
+        if depth > 4 {
+            continue;
+        }
+        if (dirs_out.len() >= max_dirs && files_out.len() >= max_files)
             || visited_dirs >= max_visited_dirs
-            || depth > 4
             || Instant::now() >= deadline
         {
-            continue;
+            break;
         }
         visited_dirs += 1;
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -191,33 +222,56 @@ fn walk_home_entries(
             }
             let path = entry.path();
             if ft.is_dir() {
-                if want_dirs {
-                    results.push(path.to_string_lossy().into_owned());
-                    if results.len() >= max_results {
-                        break;
-                    }
+                if dirs_out.len() < max_dirs {
+                    dirs_out.push(path.to_string_lossy().into_owned());
                 }
                 stack.push((path, depth + 1));
-            } else if !want_dirs && ft.is_file() {
-                results.push(path.to_string_lossy().into_owned());
-                if results.len() >= max_results {
-                    break;
-                }
+            } else if ft.is_file() && files_out.len() < max_files {
+                files_out.push(path.to_string_lossy().into_owned());
             }
         }
     }
 
+    dirs_out.sort();
+    (dirs_out, files_out)
+}
+
+#[cfg(test)]
+fn walk_home_entries(
+    root: PathBuf,
+    want_dirs: bool,
+    max_results: usize,
+    max_visited_dirs: usize,
+    timeout: Duration,
+) -> Vec<String> {
+    let (d, f) = walk_home_both(root, max_results, max_results, max_visited_dirs, timeout);
     if want_dirs {
-        results.sort();
+        d
+    } else {
+        f
     }
-    results
+}
+
+fn cached_home_walk() -> (Vec<String>, Vec<String>) {
+    if let Ok(g) = WALK_CACHE.lock() {
+        if let Some((at, d, f)) = g.as_ref() {
+            if at.elapsed() < WALK_CACHE_TTL {
+                return (d.clone(), f.clone());
+            }
+        }
+    }
+    let root = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let (d, f) = walk_home_both(root, 1500, 1500, 2500, Duration::from_millis(1800));
+    if let Ok(mut g) = WALK_CACHE.lock() {
+        *g = Some((Instant::now(), d.clone(), f.clone()));
+    }
+    (d, f)
 }
 
 #[tauri::command]
 pub async fn list_files() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let root = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        walk_home_entries(root, false, 1500, 2500, Duration::from_millis(1800))
+        cached_home_walk().1
     })
     .await
     .unwrap_or_default()
@@ -226,8 +280,7 @@ pub async fn list_files() -> Vec<String> {
 #[tauri::command]
 pub async fn list_dirs() -> Vec<String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let root = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-        walk_home_entries(root, true, 1500, 2500, Duration::from_millis(1800))
+        cached_home_walk().0
     })
     .await
     .unwrap_or_default()
@@ -267,6 +320,19 @@ mod tests {
         assert!(dirs.iter().any(|p| p.ends_with("src")));
         assert!(!dirs.iter().any(|p| p.contains("node_modules")));
         assert!(!dirs.iter().any(|p| p.contains(".venv")));
+    }
+
+    #[test]
+    fn walk_home_both_collects_both_and_stops_at_limits() {
+        let temp = crate::installer::TempDirGuard::create().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("a/b/f.txt"), "").unwrap();
+        let (d, f) = walk_home_both(root.to_path_buf(), 100, 100, 100, Duration::from_secs(2));
+        assert!(d.iter().any(|p| p.ends_with("b")));
+        assert!(f.iter().any(|p| p.ends_with("f.txt")));
+        let (d, f) = walk_home_both(root.to_path_buf(), 100, 100, 1, Duration::from_secs(2));
+        assert!(d.len() <= 1 && f.is_empty());
     }
 
     #[test]

@@ -59,6 +59,7 @@ import {
   clearTerminalViewport,
   copyTerminalText,
   focusRegisteredTerminal,
+  setDisplayRefreshRate,
   getTerminalSelection,
   getTerminalSelectionForAi,
   getVisibleTerminalText,
@@ -77,6 +78,7 @@ import {
   checkAppUpdate,
   forceQuitApp,
   getAppUpdateState,
+  getDisplayRefreshRate,
   getHomeDir,
   getToolInstallState,
   installAppUpdate,
@@ -171,6 +173,7 @@ export const App: React.FC = () => {
   const autoUpdateTimerRef = useRef<number | null>(null);
   const sessionsHydratedRef = useRef(false);
   const sessionsSaveTimerRef = useRef<number | null>(null);
+  const lastSavedSessionsJsonRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const cwdDirtyRef = useRef(true);
   const closingRef = useRef(false);
@@ -254,6 +257,33 @@ export const App: React.FC = () => {
     setSearchNotFound(!found);
   }, [searchOpen, searchQuery, searchCaseSensitive, searchRegex, targetPaneId]);
 
+  // Match application-layer redraw/coalesce cadence to the active monitor's native refresh rate.
+  useEffect(() => {
+    let disposed = false;
+    let timer: number | null = null;
+    const syncRefreshRate = () => {
+      void getDisplayRefreshRate().then((hz) => {
+        if (!disposed) setDisplayRefreshRate(hz);
+      });
+    };
+    const scheduleSync = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        syncRefreshRate();
+      }, 250);
+    };
+    syncRefreshRate();
+    window.addEventListener("focus", scheduleSync);
+    window.addEventListener("resize", scheduleSync);
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      window.removeEventListener("focus", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
+    };
+  }, []);
+
   // Hydrate config and shell history on startup
   useEffect(() => {
     if (!isTauriRuntime()) {
@@ -280,9 +310,6 @@ export const App: React.FC = () => {
             .catch(() => {});
         }, 4000);
       }
-    });
-    void loadHistory().then((items) => {
-      setDiskHistory(items);
     });
     let unlistenToolProgress: (() => void) | undefined;
     let unlistenUpdateProgress: (() => void) | undefined;
@@ -334,6 +361,7 @@ export const App: React.FC = () => {
       .then(([home, raw]) => {
         setHomeDir(home);
         if (!raw) return;
+        lastSavedSessionsJsonRef.current = raw;
         const restored = parseSavedSessions(raw);
         if (!restored) return;
         const normPath = (p: string) => p.replace(/[\\/]+$/, "");
@@ -396,8 +424,15 @@ export const App: React.FC = () => {
     }
     sessionsSaveTimerRef.current = window.setTimeout(() => {
       sessionsSaveTimerRef.current = null;
-      void saveSessionsJson(JSON.stringify({ sessions, activeSessionId }));
-    }, 250);
+      const serialized = JSON.stringify({ sessions, activeSessionId });
+      if (serialized === lastSavedSessionsJsonRef.current) return;
+      lastSavedSessionsJsonRef.current = serialized;
+      void saveSessionsJson(serialized).catch(() => {
+        if (lastSavedSessionsJsonRef.current === serialized) {
+          lastSavedSessionsJsonRef.current = null;
+        }
+      });
+    }, 1200);
     return () => {
       if (sessionsSaveTimerRef.current !== null) {
         window.clearTimeout(sessionsSaveTimerRef.current);
@@ -925,8 +960,9 @@ export const App: React.FC = () => {
       void ptyGetCwds(paneIds).then((cwds) => {
         const entries = Object.entries(cwds);
         if (entries.length === 0) return;
-        setSessions((prev) =>
-          prev.map((sess) => {
+        setSessions((prev) => {
+          let anyChanged = false;
+          const next = prev.map((sess) => {
             if (sess.id !== activeSession.id) return sess;
             let changed = false;
             const nextCwds = { ...(sess.paneCwds ?? {}) };
@@ -936,11 +972,14 @@ export const App: React.FC = () => {
                 changed = true;
               }
             }
-            return changed ? { ...sess, paneCwds: nextCwds } : sess;
-          })
-        );
+            if (!changed) return sess;
+            anyChanged = true;
+            return { ...sess, paneCwds: nextCwds };
+          });
+          return anyChanged ? next : prev;
+        });
       });
-    }, 2000);
+    }, 3000);
 
     return () => window.clearInterval(timer);
   }, [activeSession.id, activeSession.tabs, activeSession.floatingPaneId]);

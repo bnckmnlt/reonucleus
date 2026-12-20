@@ -2,11 +2,27 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
+
+static DISPLAY_REFRESH_HZ: AtomicU32 = AtomicU32::new(60);
+
+pub(crate) fn burst_window_for_refresh_hz(hz: u32) -> Duration {
+    let clamped = hz.clamp(30, 360);
+    let frame_ms = 1000 / clamped;
+    Duration::from_millis((frame_ms / 5).clamp(1, 4) as u64)
+}
+
+#[tauri::command]
+pub fn set_display_refresh_rate(hz: u32) -> u32 {
+    let clamped = hz.clamp(30, 360);
+    DISPLAY_REFRESH_HZ.store(clamped, Ordering::Relaxed);
+    clamped
+}
 
 struct PtySession {
     master: Box<dyn MasterPty + Send>,
@@ -26,8 +42,20 @@ pub struct PtyManager {
 
 impl PtyManager {
     pub fn kill_all(&self) {
-        if let Ok(mut map) = self.sessions.try_lock() {
-            for (_, s) in map.drain() {
+        // Retry briefly so an in-flight resize or CWD snapshot cannot cause kill_all to silently
+        // skip tearing down child shells, while bounding wait time so force-quit never deadlocks.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let drained = loop {
+            if let Ok(mut map) = self.sessions.try_lock() {
+                break Some(map.drain().collect::<Vec<_>>());
+            }
+            if Instant::now() >= deadline {
+                break None;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        if let Some(sessions) = drained {
+            for (_, s) in sessions {
                 terminate_pty_session(s, true);
             }
         }
@@ -190,6 +218,16 @@ pub async fn pty_spawn(
     .map_err(|e| format!("spawn task failed: {e}"))?
 }
 
+const MAX_PTY_SESSIONS: usize = 64;
+const MAX_PTY_WRITE_BYTES: usize = 1024 * 1024;
+
+fn validate_pty_session_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("Invalid PTY session identifier".to_string());
+    }
+    Ok(())
+}
+
 fn pty_spawn_sync(
     app: AppHandle,
     state: &PtyManager,
@@ -199,6 +237,13 @@ fn pty_spawn_sync(
     shell: Option<String>,
     cwd: Option<String>,
 ) -> Result<(), String> {
+    validate_pty_session_id(&id)?;
+    {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        if !sessions.contains_key(&id) && sessions.len() >= MAX_PTY_SESSIONS {
+            return Err(format!("Maximum active PTY sessions ({MAX_PTY_SESSIONS}) reached"));
+        }
+    }
     {
         let mut sessions = state.sessions.lock().map_err(|e| e.to_string())?;
         if let Some(existing) = sessions.get_mut(&id) {
@@ -323,7 +368,7 @@ fn pty_spawn_sync(
 
     let thread_id = id.clone();
     thread::spawn(move || {
-        const MAX_BATCH_BYTES: usize = 65536;
+        const MAX_BATCH_BYTES: usize = 131072;
         const BURST_THRESHOLD: usize = 1024;
         let mut pending = Vec::new();
 
@@ -336,7 +381,9 @@ fn pty_spawn_sync(
                 }
             }
             if batch.len() >= BURST_THRESHOLD && batch.len() < MAX_BATCH_BYTES {
-                let window_end = Instant::now() + Duration::from_millis(3);
+                let burst_window =
+                    burst_window_for_refresh_hz(DISPLAY_REFRESH_HZ.load(Ordering::Relaxed));
+                let window_end = Instant::now() + burst_window;
                 while batch.len() < MAX_BATCH_BYTES {
                     let Some(rem) = window_end.checked_duration_since(Instant::now()) else {
                         break;
@@ -351,9 +398,9 @@ fn pty_spawn_sync(
                 }
             }
 
-            let data = decode_utf8_chunk(&mut pending, &batch);
+            let data = decode_utf8_owned(&mut pending, batch);
             if !data.is_empty() {
-                if let Some(new_cwd) = extract_osc_cwd(&data) {
+                if let Some(new_cwd) = data.contains("\x1b]").then(|| extract_osc_cwd(&data)).flatten() {
                     if std::path::Path::new(&new_cwd).is_dir() {
                         if let Ok(mut guard) = osc_cwd_clone.lock() {
                             *guard = Some(new_cwd);
@@ -440,11 +487,14 @@ fn send_to_session(manager: &PtyManager, id: &str, bytes: Vec<u8>) -> Result<(),
 }
 
 #[tauri::command]
-pub async fn pty_write(
+pub fn pty_write(
     state: State<'_, PtyManager>,
     id: String,
     data: String,
 ) -> Result<(), String> {
+    if data.len() > MAX_PTY_WRITE_BYTES {
+        return Err(format!("PTY write exceeds {MAX_PTY_WRITE_BYTES} byte limit"));
+    }
     send_to_session(&state, &id, data.into_bytes())
 }
 
@@ -893,34 +943,46 @@ pub async fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), St
 }
 
 #[tauri::command]
-pub fn pty_get_cwds(
+pub async fn pty_get_cwds(
     state: State<'_, PtyManager>,
     ids: Vec<String>,
 ) -> Result<HashMap<String, String>, String> {
-    let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-    let mut result = HashMap::new();
-    for id in ids {
-        let Some(session) = sessions.get(&id) else {
-            continue;
-        };
-        #[cfg(target_os = "linux")]
-        if let Some(pid) = session.pid {
-            if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
-                if p.is_dir() {
-                    result.insert(id, p.to_string_lossy().into_owned());
-                    continue;
+    let snapshots: Vec<_> = {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        ids.into_iter()
+            .filter_map(|id| {
+                sessions
+                    .get(&id)
+                    .map(|s| (id, s.pid, Arc::clone(&s.osc_cwd)))
+            })
+            .collect()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut result = HashMap::new();
+        for (id, pid, osc_cwd) in snapshots {
+            #[cfg(target_os = "linux")]
+            if let Some(pid) = pid {
+                if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+                    if p.is_dir() {
+                        result.insert(id, p.to_string_lossy().into_owned());
+                        continue;
+                    }
+                }
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = pid;
+            if let Ok(guard) = osc_cwd.lock() {
+                if let Some(ref dir) = *guard {
+                    if std::path::Path::new(dir).is_dir() {
+                        result.insert(id, dir.clone());
+                    }
                 }
             }
         }
-        if let Ok(guard) = session.osc_cwd.lock() {
-            if let Some(ref dir) = *guard {
-                if std::path::Path::new(dir).is_dir() {
-                    result.insert(id, dir.clone());
-                }
-            }
-        }
-    }
-    Ok(result)
+        result
+    })
+    .await
+    .map_err(|e| format!("cwd snapshot failed: {e}"))
 }
 
 #[tauri::command]
@@ -1006,6 +1068,16 @@ pub fn extract_osc_cwd(text: &str) -> Option<String> {
     }
 }
 
+fn decode_utf8_owned(pending: &mut Vec<u8>, bytes: Vec<u8>) -> String {
+    if pending.is_empty() {
+        match String::from_utf8(bytes) {
+            Ok(s) => return s,
+            Err(err) => return decode_utf8_chunk(pending, err.as_bytes()),
+        }
+    }
+    decode_utf8_chunk(pending, &bytes)
+}
+
 fn decode_utf8_chunk(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
     if pending.is_empty() {
         if let Ok(s) = std::str::from_utf8(chunk) {
@@ -1063,6 +1135,17 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn decode_utf8_owned_fast_path_and_split_carry() {
+        let mut pending = Vec::new();
+        assert_eq!(decode_utf8_owned(&mut pending, b"plain".to_vec()), "plain");
+        assert_eq!(decode_utf8_owned(&mut pending, "é🚀".as_bytes().to_vec()), "é🚀");
+        let rocket = "🚀".as_bytes();
+        assert_eq!(decode_utf8_owned(&mut pending, [b"a", &rocket[..2]].concat()), "a");
+        assert_eq!(decode_utf8_owned(&mut pending, rocket[2..].to_vec()), "🚀");
+        assert!(pending.is_empty());
     }
 
     #[test]
@@ -1249,6 +1332,25 @@ mod tests {
             format_copy_payload(cli.to_string(), true),
             "● Ran 2 commands\nfinished cleanly"
         );
+    }
+
+    #[test]
+    fn burst_window_scales_with_display_refresh_rate() {
+        assert_eq!(burst_window_for_refresh_hz(60), Duration::from_millis(3));
+        assert_eq!(burst_window_for_refresh_hz(90), Duration::from_millis(2));
+        assert_eq!(burst_window_for_refresh_hz(120), Duration::from_millis(1));
+        assert_eq!(burst_window_for_refresh_hz(144), Duration::from_millis(1));
+        assert_eq!(burst_window_for_refresh_hz(240), Duration::from_millis(1));
+        assert_eq!(burst_window_for_refresh_hz(0), Duration::from_millis(4));
+    }
+
+    #[test]
+    fn validates_pty_session_ids() {
+        assert!(validate_pty_session_id("pane-1_abc").is_ok());
+        assert!(validate_pty_session_id("").is_err());
+        assert!(validate_pty_session_id("pane\n1").is_err());
+        assert!(validate_pty_session_id("pane 1").is_err());
+        assert!(validate_pty_session_id(&"a".repeat(129)).is_err());
     }
 
     #[test]

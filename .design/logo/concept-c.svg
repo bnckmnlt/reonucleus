@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <!-- Concept C: Monogram R — Engineered geometric R with nucleus dot and chevron leg -->
-  <rect x="44" y="32" width="38" height="192" rx="19" fill="#000000"/>
-  <path fill="#000000" d="M 96 32 L 146 32 A 54 54 0 0 1 146 140 L 116 140 L 116 106 L 146 106 A 20 20 0 0 0 146 66 L 96 66 Z"/>
-  <path fill="#000000" d="M 122 152 L 164 152 L 212 224 L 166 224 Z"/>
-  <circle cx="136" cy="86" r="14" fill="#000000"/>
-</svg>

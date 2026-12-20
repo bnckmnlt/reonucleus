@@ -191,9 +191,10 @@ for (const [file, nonTest] of nonTestSources.entries()) {
 
 // 9. Off-thread async #[tauri::command] invariant (prevent disk fsync / process spawn on main UI thread)
 const syncCommandAllowlist = new Set([
+  "pty_write", // Pure ~100ns in-memory bounded try_send (zero I/O; preserves FIFO IPC dispatch order)
+  "set_display_refresh_rate", // Atomic store for PTY burst coalescing cadence (zero I/O)
   "force_quit_app",
   "pty_resize",
-  "pty_get_cwds",
   "get_home_dir",
   "get_tool_install_state",
   "cancel_tool_install",

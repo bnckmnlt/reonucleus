@@ -142,11 +142,6 @@ export interface PtyExitPayload {
   id: string;
 }
 
-export interface PaneItem {
-  id: string;
-  title: string;
-}
-
 export interface TerminalTab {
   id: string;
   title: string;

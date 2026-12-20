@@ -766,6 +766,11 @@ fn install_binary_from_archive(
     fs::create_dir_all(&managed_bin)
         .map_err(|e| format!("Failed to create managed bin dir: {e}"))?;
     let dest = managed_bin.join(&target_filename);
+    if let Ok(meta) = fs::symlink_metadata(&dest) {
+        if meta.file_type().is_symlink() {
+            return Err(format!("Refusing to overwrite symlink at {}", dest.display()));
+        }
+    }
     fs::copy(&extracted, &dest)
         .map_err(|e| format!("Failed to install {target_filename}: {e}"))?;
 
@@ -1795,6 +1800,7 @@ pub fn install_tools(
             ]);
         }
 
+        crate::tools::invalidate_tool_caches();
         let cancelled = is_cancelled();
         let total_secs = ctx.started.elapsed().as_secs_f32();
         let done_stamp = ctx.format_stamp();

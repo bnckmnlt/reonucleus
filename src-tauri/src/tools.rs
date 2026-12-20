@@ -92,7 +92,43 @@ fn is_in_paths(bin: &str, path_var: &std::ffi::OsStr) -> bool {
     env::split_paths(path_var).any(|dir| find_binary_in_dir(&dir, bin).is_some())
 }
 
+const TOOL_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+type ToolBinCache = std::collections::HashMap<String, (std::time::Instant, Option<PathBuf>)>;
+static TOOL_BIN_CACHE: std::sync::OnceLock<std::sync::Mutex<ToolBinCache>> =
+    std::sync::OnceLock::new();
+type ShellsCache = std::sync::Mutex<Option<(std::time::Instant, Vec<ShellOption>)>>;
+static SHELLS_CACHE: std::sync::OnceLock<ShellsCache> = std::sync::OnceLock::new();
+
+pub fn invalidate_tool_caches() {
+    if let Some(c) = TOOL_BIN_CACHE.get() {
+        if let Ok(mut g) = c.lock() {
+            g.clear();
+        }
+    }
+    if let Some(c) = SHELLS_CACHE.get() {
+        if let Ok(mut g) = c.lock() {
+            *g = None;
+        }
+    }
+}
+
 pub fn resolve_tool_binary(bin: &str) -> Option<PathBuf> {
+    let cache = TOOL_BIN_CACHE.get_or_init(Default::default);
+    if let Ok(g) = cache.lock() {
+        if let Some((at, v)) = g.get(bin) {
+            if at.elapsed() < TOOL_CACHE_TTL {
+                return v.clone();
+            }
+        }
+    }
+    let found = resolve_tool_binary_uncached(bin);
+    if let Ok(mut g) = cache.lock() {
+        g.insert(bin.to_string(), (std::time::Instant::now(), found.clone()));
+    }
+    found
+}
+
+fn resolve_tool_binary_uncached(bin: &str) -> Option<PathBuf> {
     if let Some(path_var) = env::var_os("PATH") {
         for dir in env::split_paths(&path_var) {
             if let Some(found) = find_binary_in_dir(&dir, bin) {
@@ -162,6 +198,10 @@ pub fn ollama_manifest_rel_path(model: &str) -> Option<PathBuf> {
 }
 
 pub fn is_ollama_model_pulled(model: &str) -> bool {
+    has_ollama_model_manifest(model) || crate::ai::is_model_in_running_ollama(model)
+}
+
+pub fn has_ollama_model_manifest(model: &str) -> bool {
     let Some(rel) = ollama_manifest_rel_path(model) else {
         return false;
     };
@@ -187,7 +227,7 @@ pub fn is_ollama_model_pulled(model: &str) -> bool {
             }
         }
     }
-    crate::ai::is_model_in_running_ollama(model)
+    false
 }
 
 fn is_installed(bin: &str) -> bool {
@@ -268,6 +308,22 @@ pub struct ShellOption {
 }
 
 pub fn list_shells_sync() -> Vec<ShellOption> {
+    let cache = SHELLS_CACHE.get_or_init(Default::default);
+    if let Ok(g) = cache.lock() {
+        if let Some((at, v)) = g.as_ref() {
+            if at.elapsed() < TOOL_CACHE_TTL {
+                return v.clone();
+            }
+        }
+    }
+    let shells = list_shells_uncached();
+    if let Ok(mut g) = cache.lock() {
+        *g = Some((std::time::Instant::now(), shells.clone()));
+    }
+    shells
+}
+
+fn list_shells_uncached() -> Vec<ShellOption> {
     let mut shells = vec![ShellOption {
         id: "auto".to_string(),
         label: "Auto (System Default)".to_string(),

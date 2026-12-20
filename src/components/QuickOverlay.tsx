@@ -61,9 +61,10 @@ interface OverlayRow {
   isCurrent?: boolean;
   isCreate?: boolean;
   sessionId?: string;
+  searchText: string;
 }
 
-export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
+export const QuickOverlay: React.FC<QuickOverlayProps> = React.memo((props) => {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
@@ -111,104 +112,161 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
     inputRef.current?.focus();
   };
 
+  const mode = props.mode;
+  const files = mode === "files" ? props.files : undefined;
+  const dirs = mode === "zoxide" || mode === "dirs" ? props.dirs : undefined;
+  const sessionCommands =
+    mode === "history" ? props.sessionCommands : undefined;
+  const diskHistory = mode === "history" ? props.diskHistory : undefined;
+  const sessions = mode === "sessions" ? props.sessions : undefined;
+  const activeSessionId =
+    mode === "sessions" ? props.activeSessionId : undefined;
+  const homeDir = mode === "sessions" ? props.homeDir : undefined;
+  const sessionsCount = sessions?.length ?? 0;
+
+  const baseRows: OverlayRow[] = useMemo(() => {
+    if (mode === "files") {
+      const seen = new Set<string>();
+      const out: OverlayRow[] = [];
+      for (const file of files ?? []) {
+        const clean = file.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push({
+          id: `file-${out.length}`,
+          title: clean,
+          searchText: clean.toLowerCase(),
+        });
+      }
+      return out;
+    }
+
+    if (mode === "zoxide" || mode === "dirs") {
+      const seen = new Set<string>();
+      const out: OverlayRow[] = [];
+      for (const dir of dirs ?? []) {
+        const clean = dir.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push({
+          id: `zox-${out.length}`,
+          title: clean,
+          searchText: clean.toLowerCase(),
+        });
+      }
+      return out;
+    }
+
+    if (mode === "history") {
+      const sessionList = sessionCommands ?? [];
+      const diskList = diskHistory ?? [];
+      const sessionSet = new Set(sessionList);
+      const seen = new Set<string>();
+      const out: OverlayRow[] = [];
+
+      for (const cmd of sessionList) {
+        const clean = cmd.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push({
+          id: `hist-${out.length}`,
+          title: clean,
+          badge: sessionSet.has(clean) ? "In session" : undefined,
+          searchText: clean.toLowerCase(),
+        });
+      }
+      for (const cmd of diskList) {
+        const clean = cmd.trim();
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push({
+          id: `hist-${out.length}`,
+          title: clean,
+          badge: sessionSet.has(clean) ? "In session" : undefined,
+          searchText: clean.toLowerCase(),
+        });
+      }
+      return out;
+    }
+
+    const normHome = homeDir?.replace(/[\\/]+$/, "");
+    const countLeaves = (
+      node: NonNullable<typeof sessions>[number]["tabs"][number]["root"]
+    ): number =>
+      node.type === "leaf"
+        ? 1
+        : countLeaves(node.first) + countLeaves(node.second);
+
+    return (sessions ?? []).map((s) => {
+      const paneCount = s.tabs.reduce((acc, t) => acc + countLeaves(t.root), 0);
+      const tabLabel = s.tabs.length === 1 ? "1 tab" : `${s.tabs.length} tabs`;
+      const paneLabel = paneCount === 1 ? "1 pane" : `${paneCount} panes`;
+      const activeTab = s.tabs.find((t) => t.id === s.activeTabId) ?? s.tabs[0];
+      const rawDir =
+        (activeTab ? s.paneCwds?.[activeTab.activePaneId] : undefined) ??
+        Object.values(s.paneCwds ?? {}).find((d) => Boolean(d));
+      let dirLabel = "";
+      if (rawDir) {
+        if (normHome && rawDir.startsWith(normHome)) {
+          const rest = rawDir.slice(normHome.length);
+          dirLabel = rest ? `~${rest.replace(/\\/g, "/")}` : "~";
+        } else {
+          dirLabel = rawDir;
+        }
+      }
+      return {
+        id: `sess-${s.id}`,
+        sessionId: s.id,
+        title: s.name,
+        subtitle: dirLabel
+          ? `${tabLabel} · ${paneLabel} · ${dirLabel}`
+          : `${tabLabel} · ${paneLabel}`,
+        isCurrent: s.id === activeSessionId,
+        searchText: s.name.toLowerCase(),
+      };
+    });
+  }, [
+    mode,
+    files,
+    dirs,
+    sessionCommands,
+    diskHistory,
+    sessions,
+    activeSessionId,
+    homeDir,
+  ]);
+
   const rows: OverlayRow[] = useMemo(() => {
     const trimmed = query.trim();
     const needle = trimmed.toLowerCase();
 
-    if (props.mode === "files") {
-      const seen = new Set<string>();
+    if (
+      mode === "files" ||
+      mode === "zoxide" ||
+      mode === "dirs" ||
+      mode === "history"
+    ) {
+      const limit = mode === "files" ? 100 : mode === "history" ? 250 : 80;
+      if (!needle) {
+        return baseRows.length > limit ? baseRows.slice(0, limit) : baseRows;
+      }
       const matched: OverlayRow[] = [];
-      for (const file of props.files) {
-        const clean = file.trim();
-        if (!clean || seen.has(clean)) continue;
-        seen.add(clean);
-        if (needle && !clean.toLowerCase().includes(needle)) continue;
-        matched.push({
-          id: `file-${matched.length}`,
-          title: clean,
-        });
-        if (matched.length >= 100) break;
-      }
-      return matched;
-    }
-
-    if (props.mode === "zoxide" || props.mode === "dirs") {
-      const seen = new Set<string>();
-      const matched: OverlayRow[] = [];
-      for (const dir of props.dirs) {
-        const clean = dir.trim();
-        if (!clean || seen.has(clean)) continue;
-        seen.add(clean);
-        if (needle && !clean.toLowerCase().includes(needle)) continue;
-        matched.push({
-          id: `zox-${matched.length}`,
-          title: clean,
-        });
-        if (matched.length >= 80) break;
-      }
-      return matched;
-    }
-
-    if (props.mode === "history") {
-      const sessionSet = new Set(props.sessionCommands);
-      const seen = new Set<string>();
-      const merged: OverlayRow[] = [];
-
-      for (const cmd of [...props.sessionCommands, ...props.diskHistory]) {
-        const clean = cmd.trim();
-        if (!clean || seen.has(clean)) continue;
-        seen.add(clean);
-        if (needle && !clean.toLowerCase().includes(needle)) continue;
-        merged.push({
-          id: `hist-${merged.length}`,
-          title: clean,
-          badge: sessionSet.has(clean) ? "In session" : undefined,
-        });
-        if (merged.length >= 250) break;
-      }
-      return merged;
-    }
-
-    if (props.mode !== "sessions") return [];
-
-    const filtered: OverlayRow[] = props.sessions
-      .filter((s) => !needle || s.name.toLowerCase().includes(needle))
-      .map((s) => {
-        const countLeaves = (node: typeof s.tabs[number]["root"]): number =>
-          node.type === "leaf"
-            ? 1
-            : countLeaves(node.first) + countLeaves(node.second);
-        const paneCount = s.tabs.reduce((acc, t) => acc + countLeaves(t.root), 0);
-        const tabLabel = s.tabs.length === 1 ? "1 tab" : `${s.tabs.length} tabs`;
-        const paneLabel = paneCount === 1 ? "1 pane" : `${paneCount} panes`;
-        const activeTab = s.tabs.find((t) => t.id === s.activeTabId) ?? s.tabs[0];
-        const rawDir =
-          (activeTab ? s.paneCwds?.[activeTab.activePaneId] : undefined) ??
-          Object.values(s.paneCwds ?? {}).find((d) => Boolean(d));
-        let dirLabel = "";
-        if (rawDir) {
-          const normHome = props.homeDir?.replace(/[\\/]+$/, "");
-          if (normHome && rawDir.startsWith(normHome)) {
-            const rest = rawDir.slice(normHome.length);
-            dirLabel = rest ? `~${rest.replace(/\\/g, "/")}` : "~";
-          } else {
-            dirLabel = rawDir;
-          }
+      for (let i = 0; i < baseRows.length; i += 1) {
+        const row = baseRows[i];
+        if (row.searchText.includes(needle)) {
+          matched.push(row);
+          if (matched.length >= limit) break;
         }
-        return {
-          id: `sess-${s.id}`,
-          sessionId: s.id,
-          title: s.name,
-          subtitle: dirLabel
-            ? `${tabLabel} · ${paneLabel} · ${dirLabel}`
-            : `${tabLabel} · ${paneLabel}`,
-          isCurrent: s.id === props.activeSessionId,
-        };
-      });
+      }
+      return matched;
+    }
 
-    const exactExists = props.sessions.some(
-      (s) => s.name.toLowerCase() === needle
-    );
+    const filtered = needle
+      ? baseRows.filter((row) => row.searchText.includes(needle))
+      : baseRows.slice();
+
+    const exactExists =
+      needle.length > 0 && baseRows.some((row) => row.searchText === needle);
 
     if (trimmed && !exactExists) {
       filtered.push({
@@ -216,19 +274,20 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
         title: `Create session "${trimmed}"`,
         subtitle: "Start a clean shell workspace",
         isCreate: true,
+        searchText: "",
       });
     } else if (!trimmed) {
-      const nextNum = props.sessions.length + 1;
       filtered.push({
         id: "sess-create-auto",
-        title: `New session (workspace-${nextNum})`,
+        title: `New session (workspace-${sessionsCount + 1})`,
         subtitle: "Open an isolated tab group",
         isCreate: true,
+        searchText: "",
       });
     }
 
     return filtered;
-  }, [props, query]);
+  }, [baseRows, query, mode, sessionsCount]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -612,4 +671,4 @@ export const QuickOverlay: React.FC<QuickOverlayProps> = (props) => {
       </div>
     </div>
   );
-};
+});

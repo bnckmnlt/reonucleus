@@ -827,6 +827,7 @@ button svg {
   min-height: 0;
   overflow: hidden;
   user-select: text;
+  contain: layout style paint;
 }
 
 /* Keep xterm background completely transparent so unified glass/theme shows */
@@ -1427,7 +1428,6 @@ label.setting-row-title {
   background-color: var(--color-surface-pill-active);
 }
 
-.setting-select,
 .setting-input {
   min-height: 30px;
   width: 170px;
@@ -2517,8 +2517,7 @@ label.setting-row-title {
 
 /* GPU-Composited Transitions & WebKitGTK/WebView2 Performance */
 .terminal-pane,
-.terminal-stage,
-.workspace-area {
+.terminal-stage {
   contain: layout style paint;
 }
 
@@ -2614,12 +2613,10 @@ label.setting-row-title {
 }
 
 .settings-modal,
-.quick-overlay-card,
 .modal-card {
   animation: overlay-surface-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.ai-command-bar,
 .ai-bar {
   animation: pill-surface-in 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -2638,9 +2635,7 @@ label.setting-row-title {
   .floating-pane-window,
   .modal-backdrop,
   .settings-modal,
-  .quick-overlay-card,
   .modal-card,
-  .ai-command-bar,
   .ai-bar,
   .keymode-pill {
     animation: none !important;
@@ -2976,19 +2971,6 @@ label.setting-row-title {
   border-radius: 999px;
   background-color: rgba(63, 185, 80, 0.16);
   color: #3fb950;
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold, 600);
-  flex-shrink: 0;
-}
-
-.tool-installing-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background-color: var(--color-accent-soft, rgba(95, 161, 243, 0.16));
-  color: var(--color-accent, #5fa1f3);
   font-size: var(--text-2xs);
   font-weight: var(--weight-semibold, 600);
   flex-shrink: 0;
@@ -3459,6 +3441,10 @@ label.setting-row-title {
   animation: cursorSmoothPulse 1.15s ease-in-out infinite;
 }
 
+.xterm.focus .xterm-cursor-layer {
+  will-change: opacity;
+}
+
 .app-shell {
   opacity: 0;
   transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -3473,6 +3459,7 @@ label.setting-row-title {
   .xterm.focus .xterm-cursor-layer {
     animation: none !important;
     transition: none !important;
+    will-change: auto;
   }
 }
 

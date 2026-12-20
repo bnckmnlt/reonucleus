@@ -6,6 +6,8 @@ import { SearchAddon } from "@xterm/addon-search";
 import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
 import { UNICODE_15_PROVIDER } from "../unicode15";
 import {
+  accumulateWheelLines,
+  computeRefreshTimings,
   isAiCliLaunchCommand,
   isAiCliTitle,
   sanitizeCliCopyTextJs,
@@ -124,58 +126,86 @@ function composeSelectionText(entry: RegisteredTerminal): string {
 
 const terminalRegistry = new Map<string, RegisteredTerminal>();
 const pendingWrites = new Map<string, string[]>();
+const pendingWriteBytes = new Map<string, number>();
+const paneVisible = new Map<string, boolean>();
 const syncHoldSince = new Map<string, number>();
 const syncTail = new Map<string, string>();
 const syncActive = new Map<string, boolean>();
 let writeFlushRafId: number | null = null;
 let syncFallbackTimerId: number | null = null;
-const SYNC_MAX_HOLD_MS = 32;
+let hiddenFlushTimerId: number | null = null;
+let syncMaxHoldMs = computeRefreshTimings(60).syncMaxHoldMs;
+const SYNC_MAX_HOLD_BYTES = 262_144;
+const HIDDEN_FLUSH_DELAY_MS = 120;
+const HIDDEN_FLUSH_MAX_BYTES = 131_072;
 
-function flushPendingWrites(): void {
-  writeFlushRafId = null;
+export function setDisplayRefreshRate(hz: number): void {
+  syncMaxHoldMs = computeRefreshTimings(hz).syncMaxHoldMs;
+}
+
+function flushPendingWrites(includeHidden = false): void {
+  if (writeFlushRafId !== null) {
+    window.cancelAnimationFrame(writeFlushRafId);
+    writeFlushRafId = null;
+  }
+  if (includeHidden && hiddenFlushTimerId !== null) {
+    window.clearTimeout(hiddenFlushTimerId);
+    hiddenFlushTimerId = null;
+  }
   if (syncFallbackTimerId !== null) {
     window.clearTimeout(syncFallbackTimerId);
     syncFallbackTimerId = null;
   }
   let minRemainMs: number | null = null;
+  let hasHiddenSyncHold = false;
+  let needsHiddenFlush = false;
   for (const [id, chunks] of Array.from(pendingWrites.entries())) {
     if (chunks.length === 0) {
       pendingWrites.delete(id);
+      pendingWriteBytes.delete(id);
       syncHoldSince.delete(id);
       continue;
     }
-    const combined = chunks.length === 1 ? chunks[0] : chunks.join("");
+    const isVisible = paneVisible.get(id) !== false;
+    const bytes = pendingWriteBytes.get(id) ?? chunks.reduce((sum, c) => sum + c.length, 0);
+    if (!includeHidden && !isVisible && bytes < HIDDEN_FLUSH_MAX_BYTES) {
+      needsHiddenFlush = true;
+      continue;
+    }
     // Hold open DEC Mode 2026 synchronized frames briefly so TUIs update atomically without tearing.
-    const scan = scanSyncOutputState(
-      syncTail.get(id) ?? "",
-      combined,
-      syncActive.get(id) ?? false
-    );
-    let timedOut = false;
-    if (scan.inSync) {
+    if (syncActive.get(id)) {
       const now = performance.now();
       const started = syncHoldSince.get(id) ?? now;
       if (!syncHoldSince.has(id)) {
         syncHoldSince.set(id, now);
       }
       const elapsed = now - started;
-      if (elapsed < SYNC_MAX_HOLD_MS && combined.length < 262_144) {
-        pendingWrites.set(id, [combined]);
-        const remain = Math.max(1, Math.ceil(SYNC_MAX_HOLD_MS - elapsed));
+      if (elapsed < syncMaxHoldMs && bytes < SYNC_MAX_HOLD_BYTES) {
+        if (!isVisible) hasHiddenSyncHold = true;
+        const remain = Math.max(1, Math.ceil(syncMaxHoldMs - elapsed));
         minRemainMs = minRemainMs === null ? remain : Math.min(minRemainMs, remain);
         continue;
       }
-      timedOut = true;
+      // Reset syncActive on timeout so an unclosed frame never stalls later echoes.
+      syncActive.set(id, false);
     }
     pendingWrites.delete(id);
+    pendingWriteBytes.delete(id);
     syncHoldSince.delete(id);
-    // Reset syncActive on timeout so an unclosed frame never stalls later echoes.
-    syncActive.set(id, timedOut ? false : scan.inSync);
-    syncTail.set(id, scan.nextTail);
+    const combined = chunks.length === 1 ? chunks[0] : chunks.join("");
     terminalRegistry.get(id)?.term.write(combined);
   }
   if (minRemainMs !== null) {
-    syncFallbackTimerId = window.setTimeout(flushPendingWrites, minRemainMs);
+    syncFallbackTimerId = window.setTimeout(
+      () => flushPendingWrites(hasHiddenSyncHold),
+      minRemainMs
+    );
+  }
+  if (needsHiddenFlush && hiddenFlushTimerId === null) {
+    hiddenFlushTimerId = window.setTimeout(
+      () => flushPendingWrites(true),
+      HIDDEN_FLUSH_DELAY_MS
+    );
   }
 }
 
@@ -220,14 +250,37 @@ export function clearTerminalSearch(id: string): void {
 
 export function writeToRegisteredTerminal(id: string, data: string): void {
   if (!data || !terminalRegistry.has(id)) return;
+  const scan = scanSyncOutputState(
+    syncTail.get(id) ?? "",
+    data,
+    syncActive.get(id) ?? false
+  );
+  syncActive.set(id, scan.inSync);
+  syncTail.set(id, scan.nextTail);
+
   const queue = pendingWrites.get(id);
   if (queue) {
     queue.push(data);
   } else {
     pendingWrites.set(id, [data]);
   }
-  if (writeFlushRafId === null) {
-    writeFlushRafId = window.requestAnimationFrame(flushPendingWrites);
+  const nextBytes = (pendingWriteBytes.get(id) ?? 0) + data.length;
+  pendingWriteBytes.set(id, nextBytes);
+
+  if (paneVisible.get(id) !== false) {
+    if (writeFlushRafId === null) {
+      writeFlushRafId = window.requestAnimationFrame(() =>
+        flushPendingWrites(false)
+      );
+    }
+  } else if (nextBytes >= HIDDEN_FLUSH_MAX_BYTES) {
+    // Flush hidden panes immediately at 128 KB even when rAF is throttled so memory stays bounded.
+    flushPendingWrites(true);
+  } else if (hiddenFlushTimerId === null) {
+    hiddenFlushTimerId = window.setTimeout(
+      () => flushPendingWrites(true),
+      HIDDEN_FLUSH_DELAY_MS
+    );
   }
 }
 
@@ -280,6 +333,7 @@ export async function restartTerminalPane(
   cwd?: string | null
 ): Promise<void> {
   pendingWrites.delete(id);
+  pendingWriteBytes.delete(id);
   syncHoldSince.delete(id);
   syncTail.delete(id);
   syncActive.delete(id);
@@ -464,9 +518,10 @@ async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
 
 export function sanitizeBracketedPaste(text: string): string {
   return text
+    .replace(/\0/g, "")
     .replace(/\r\n/g, "\n")
-    .replace(/\x1b\[201~/g, "")
-    .replace(/\x9b201~/g, "");
+    .replace(/\x1b\[20[01]~/g, "")
+    .replace(/\x9b20[01]~/g, "");
 }
 
 async function pasteFromClipboard(paneId: string): Promise<void> {
@@ -563,10 +618,17 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       padding: config.padding,
     };
 
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
     const term = new Terminal({
       allowProposedApi: true,
       allowTransparency: true,
       minimumContrastRatio: 4.5,
+      smoothScrollDuration: prefersReducedMotion ? 0 : 110,
+      scrollSensitivity: 1,
+      fastScrollSensitivity: 4,
       cursorBlink: true,
       cursorStyle: config.cursor_style,
       cursorInactiveStyle: "none",
@@ -1081,29 +1143,52 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       }
     });
 
+    let wheelRemainderPx = 0;
+    let pendingWheelLines = 0;
+    let pendingWheelSelecting = false;
+    let wheelScrollRafId: number | null = null;
+    const flushWheelScroll = () => {
+      wheelScrollRafId = null;
+      const lines = pendingWheelLines;
+      const selecting = pendingWheelSelecting;
+      pendingWheelLines = 0;
+      pendingWheelSelecting = false;
+      if (lines === 0) return;
+      term.scrollLines(lines);
+      if (selecting) {
+        extendSelectionAtPointer();
+        recordSelectionRange(entry);
+        composeSelectionText(entry);
+      }
+    };
+
     const handleWheelCapture = (e: WheelEvent) => {
       if (e.ctrlKey || e.metaKey) return;
       if (e.deltaY === 0) return;
+      const lineHeightPx = Math.max(16, (term.options.fontSize ?? 14) * 1.24);
+      const { lines, remainderPx } = accumulateWheelLines(
+        wheelRemainderPx,
+        e.deltaY,
+        e.deltaMode,
+        lineHeightPx
+      );
+      wheelRemainderPx = remainderPx;
       const dir: -1 | 1 = e.deltaY < 0 ? -1 : 1;
-      const steps =
-        e.deltaMode === 1
-          ? Math.max(1, Math.min(5, Math.round(Math.abs(e.deltaY))))
-          : Math.max(1, Math.min(4, Math.round(Math.abs(e.deltaY) / 36)));
 
       if (sel.isPointerSelecting) {
         e.preventDefault();
         e.stopPropagation();
         sel.hasDragged = true;
         sel.tuiBoundaryDir = 0;
+        if (lines === 0) return;
         if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
-          term.scrollLines(dir * steps);
-          window.requestAnimationFrame(() => {
-            extendSelectionAtPointer();
-            recordSelectionRange(entry);
-            composeSelectionText(entry);
-          });
+          pendingWheelLines += lines;
+          pendingWheelSelecting = true;
+          if (wheelScrollRafId === null) {
+            wheelScrollRafId = window.requestAnimationFrame(flushWheelScroll);
+          }
         } else {
-          sendTuiScrollAndTrackSelection(dir, steps);
+          sendTuiScrollAndTrackSelection(dir, Math.abs(lines));
         }
         return;
       }
@@ -1117,7 +1202,11 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       ) {
         e.preventDefault();
         e.stopPropagation();
-        term.scrollLines(dir * steps);
+        if (lines === 0) return;
+        pendingWheelLines += lines;
+        if (wheelScrollRafId === null) {
+          wheelScrollRafId = window.requestAnimationFrame(flushWheelScroll);
+        }
       }
     };
     host.addEventListener("wheel", handleWheelCapture, {
@@ -1125,49 +1214,71 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       passive: false,
     });
 
-    let edgeScrollTimer: number | null = null;
+    let edgeScrollRafId: number | null = null;
+    let edgeLastTs = 0;
+    let edgeLineBudget = 0;
+    let edgeLastTuiScrollTs = 0;
     const stopEdgeScrollTimer = () => {
-      if (edgeScrollTimer !== null) {
-        window.clearInterval(edgeScrollTimer);
-        edgeScrollTimer = null;
+      if (edgeScrollRafId !== null) {
+        window.cancelAnimationFrame(edgeScrollRafId);
+        edgeScrollRafId = null;
       }
+      edgeLastTs = 0;
+      edgeLineBudget = 0;
     };
-    const startEdgeScrollTimer = () => {
-      if (edgeScrollTimer !== null) return;
-      edgeScrollTimer = window.setInterval(() => {
-        if (!sel.isPointerSelecting || !sel.hasDragged) return;
-        const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
-        const rect = screenEl.getBoundingClientRect();
-        const edgeZone = 4;
-        const dir: -1 | 0 | 1 =
-          sel.lastClientY < rect.top + edgeZone
-            ? -1
-            : sel.lastClientY > rect.bottom - edgeZone
-              ? 1
-              : 0;
-        if (dir === 0) {
-          sel.tuiBoundaryDir = 0;
-          return;
-        }
+    const stepEdgeScroll = (ts: number) => {
+      edgeScrollRafId = null;
+      if (!sel.isPointerSelecting || !sel.hasDragged) {
+        stopEdgeScrollTimer();
+        return;
+      }
+      const dtSec =
+        edgeLastTs > 0 ? Math.min(0.1, Math.max(0.001, (ts - edgeLastTs) / 1000)) : 0.016;
+      edgeLastTs = ts;
 
-        if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
-          const fast =
-            sel.lastClientY < rect.top - 10 || sel.lastClientY > rect.bottom + 10
-              ? 3
-              : 1;
-          term.scrollLines(dir * fast);
+      const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
+      const rect = screenEl.getBoundingClientRect();
+      const edgeZone = 4;
+      const dir: -1 | 0 | 1 =
+        sel.lastClientY < rect.top + edgeZone
+          ? -1
+          : sel.lastClientY > rect.bottom - edgeZone
+            ? 1
+            : 0;
+      if (dir === 0) {
+        sel.tuiBoundaryDir = 0;
+        edgeLineBudget = 0;
+      } else if (term.buffer.active.type === "normal" && term.buffer.active.baseY > 0) {
+        const fast =
+          sel.lastClientY < rect.top - 10 || sel.lastClientY > rect.bottom + 10;
+        const linesPerSec = fast ? 36 : 14;
+        edgeLineBudget += linesPerSec * dtSec;
+        const wholeLines = Math.floor(edgeLineBudget);
+        if (wholeLines >= 1) {
+          edgeLineBudget -= wholeLines;
+          term.scrollLines(dir * wholeLines);
           extendSelectionAtPointer();
           recordSelectionRange(entry);
           composeSelectionText(entry);
-        } else if (
-          (term.buffer.active.type === "alternate" ||
-            term.modes.mouseTrackingMode !== "none") &&
-          sel.tuiBoundaryDir !== dir &&
-          !sel.pendingTuiBeforeLines
-        ) {
-          sendTuiScrollAndTrackSelection(dir, 1);
         }
-      }, 80);
+      } else if (
+        (term.buffer.active.type === "alternate" ||
+          term.modes.mouseTrackingMode !== "none") &&
+        sel.tuiBoundaryDir !== dir &&
+        !sel.pendingTuiBeforeLines &&
+        ts - edgeLastTuiScrollTs >= 80
+      ) {
+        edgeLastTuiScrollTs = ts;
+        sendTuiScrollAndTrackSelection(dir, 1);
+      }
+
+      edgeScrollRafId = window.requestAnimationFrame(stepEdgeScroll);
+    };
+    const startEdgeScrollTimer = () => {
+      if (edgeScrollRafId !== null) return;
+      edgeLastTs = 0;
+      edgeLineBudget = 0;
+      edgeScrollRafId = window.requestAnimationFrame(stepEdgeScroll);
     };
 
     const dataDisposable = term.onData((data) => {
@@ -1239,6 +1350,10 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         ptyResizeTimerRef.current = null;
       }
       appliedTypoRef.current = null;
+      if (wheelScrollRafId !== null) {
+        window.cancelAnimationFrame(wheelScrollRafId);
+        wheelScrollRafId = null;
+      }
       stopEdgeScrollTimer();
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste, true);
@@ -1256,10 +1371,29 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
       pendingWrites.delete(paneId);
+      pendingWriteBytes.delete(paneId);
+      paneVisible.delete(paneId);
       syncHoldSince.delete(paneId);
       syncTail.delete(paneId);
       syncActive.delete(paneId);
       terminalRegistry.delete(paneId);
+      if (activeDropPaneId === paneId) {
+        activeDropPaneId = null;
+      }
+      if (terminalRegistry.size === 0) {
+        if (writeFlushRafId !== null) {
+          window.cancelAnimationFrame(writeFlushRafId);
+          writeFlushRafId = null;
+        }
+        if (syncFallbackTimerId !== null) {
+          window.clearTimeout(syncFallbackTimerId);
+          syncFallbackTimerId = null;
+        }
+        if (hiddenFlushTimerId !== null) {
+          window.clearTimeout(hiddenFlushTimerId);
+          hiddenFlushTimerId = null;
+        }
+      }
       canvasAddon = null;
       // Defer term.dispose() one macrotask so xterm Viewport's constructor setTimeout(syncScrollArea)
       // runs before RenderService._renderer.value is cleared on StrictMode / instant unmount.
@@ -1279,6 +1413,11 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     const entry = terminalRegistry.get(paneId);
     const host = hostRef.current;
     if (!entry) return;
+
+    paneVisible.set(paneId, isVisible);
+    if (isVisible && pendingWrites.has(paneId)) {
+      flushPendingWrites(false);
+    }
 
     const presetTheme =
       THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;

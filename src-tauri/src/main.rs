@@ -158,6 +158,12 @@ fn main() {
 
     tauri::Builder::default()
         .manage(PtyManager::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                use tauri::Manager;
+                window.app_handle().state::<PtyManager>().kill_all();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             pty::pty_spawn,
             pty::pty_write,
@@ -168,6 +174,7 @@ fn main() {
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_get_cwds,
+            pty::set_display_refresh_rate,
             pty::get_home_dir,
             pty::force_quit_app,
             ai::ai_query,

@@ -427,3 +427,50 @@ export function scanSyncOutputState(
       : combined;
   return { inSync: nextInSync, nextTail };
 }
+
+export interface RefreshTimings {
+  hz: number;
+  frameMs: number;
+  syncMaxHoldMs: number;
+}
+
+export function computeRefreshTimings(rawHz: number): RefreshTimings {
+  const hz =
+    Number.isFinite(rawHz) && rawHz > 0
+      ? Math.max(30, Math.min(360, Math.round(rawHz)))
+      : 60;
+  const frameMs = 1000 / hz;
+  // Hold open DEC Mode 2026 frames for ~2 native display frames (12ms..34ms).
+  const syncMaxHoldMs = Math.round(Math.max(12, Math.min(34, frameMs * 2)));
+  return { hz, frameMs, syncMaxHoldMs };
+}
+
+export function accumulateWheelLines(
+  remainderPx: number,
+  deltaY: number,
+  deltaMode: number,
+  lineHeightPx: number
+): { lines: number; remainderPx: number } {
+  if (!Number.isFinite(deltaY) || deltaY === 0) {
+    return { lines: 0, remainderPx };
+  }
+  const unitPx = Math.max(16, Number.isFinite(lineHeightPx) ? lineHeightPx : 20);
+  if (deltaMode === 1) {
+    const raw = Math.trunc(deltaY);
+    const lines = raw === 0 ? Math.sign(deltaY) : Math.max(-6, Math.min(6, raw));
+    return { lines, remainderPx: 0 };
+  }
+  if (deltaMode === 2) {
+    return { lines: Math.sign(deltaY) * 12, remainderPx: 0 };
+  }
+  // Reset accumulated sub-line remainder on scroll direction reversal.
+  const base =
+    remainderPx !== 0 && Math.sign(remainderPx) !== Math.sign(deltaY)
+      ? 0
+      : remainderPx;
+  const totalPx = base + deltaY;
+  const rawLines = Math.trunc(totalPx / unitPx);
+  const lines = Math.max(-6, Math.min(6, rawLines));
+  const nextRemainder = totalPx - rawLines * unitPx;
+  return { lines, remainderPx: nextRemainder };
+}

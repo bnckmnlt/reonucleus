@@ -93,7 +93,7 @@ const {
   normalizeShortcutCombo,
   parseShortcutsImportJson,
 } = shortcuts;
-const { scanSyncOutputState } = treeUtils;
+const { accumulateWheelLines, computeRefreshTimings, scanSyncOutputState } = treeUtils;
 
 function makeConfig(shortcutOverrides = {}) {
   return {
@@ -410,6 +410,37 @@ runTests([
         const e2 = scanSyncOutputState(e1.nextTail, endMarker.slice(split) + "post", e1.inSync);
         assert.equal(e2.inSync, false, `failed end split at ${split}`);
       }
+    },
+  ],
+  [
+    "refreshRate: computeRefreshTimings adapts Mode 2026 hold window to native display Hz",
+    () => {
+      assert.equal(computeRefreshTimings(60).syncMaxHoldMs, 33);
+      assert.equal(computeRefreshTimings(120).syncMaxHoldMs, 17);
+      assert.equal(computeRefreshTimings(144).syncMaxHoldMs, 14);
+      assert.equal(computeRefreshTimings(240).syncMaxHoldMs, 12);
+      assert.equal(computeRefreshTimings(NaN).hz, 60);
+    },
+  ],
+  [
+    "smoothScroll: accumulateWheelLines preserves sub-line trackpad deltas and resets on reversal",
+    () => {
+      // Small trackpad ticks accumulate smoothly without jumping 1 full line per 8px tick
+      const t1 = accumulateWheelLines(0, 8, 0, 20);
+      assert.equal(t1.lines, 0);
+      assert.equal(t1.remainderPx, 8);
+      const t2 = accumulateWheelLines(t1.remainderPx, 8, 0, 20);
+      assert.equal(t2.lines, 0);
+      assert.equal(t2.remainderPx, 16);
+      const t3 = accumulateWheelLines(t2.remainderPx, 8, 0, 20);
+      assert.equal(t3.lines, 1);
+      assert.equal(t3.remainderPx, 4);
+      // Reversing direction clears positive remainder immediately
+      const rev = accumulateWheelLines(t3.remainderPx, -20, 0, 20);
+      assert.equal(rev.lines, -1);
+      assert.equal(rev.remainderPx, 0);
+      // Line mode clamps to +-6
+      assert.equal(accumulateWheelLines(0, 12, 1, 20).lines, 6);
     },
   ],
 ]);

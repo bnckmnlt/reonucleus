@@ -78,7 +78,11 @@ pub fn init_startup_exe() {
     #[cfg(windows)]
     if let Some(exe) = resolved {
         if let Some(old_path) = windows_old_exe_path(&exe) {
-            let _ = fs::remove_file(old_path);
+            if let Ok(meta) = fs::symlink_metadata(&old_path) {
+                if !meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(old_path);
+                }
+            }
         }
     }
 }
@@ -111,7 +115,9 @@ fn expected_asset_name() -> Option<&'static str> {
 
 fn is_cargo_target_path(path: &Path) -> bool {
     let normalized = path.to_string_lossy().replace('\\', "/");
-    normalized.contains("/target/debug/") || normalized.contains("/target/release/")
+    normalized.contains("/target/debug/")
+        || normalized.contains("/target/release/")
+        || normalized.contains("/target/release-local/")
 }
 
 fn resolve_self_update_target() -> Result<PathBuf, String> {

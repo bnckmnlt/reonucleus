@@ -546,15 +546,50 @@ export async function getHomeDir(): Promise<string | null> {
   return null;
 }
 
+export async function getDisplayRefreshRate(): Promise<number> {
+  if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+    return 60;
+  }
+  const hz = await new Promise<number>((resolve) => {
+    const deltas: number[] = [];
+    let lastTs: number | null = null;
+    let totalFrames = 0;
+    const sample = (ts: number) => {
+      totalFrames += 1;
+      if (lastTs !== null) {
+        const dt = ts - lastTs;
+        if (dt >= 2 && dt <= 50) deltas.push(dt);
+      }
+      lastTs = ts;
+      if (deltas.length >= 6 || totalFrames >= 14) {
+        if (deltas.length === 0) {
+          resolve(60);
+          return;
+        }
+        deltas.sort((a, b) => a - b);
+        const median = deltas[Math.floor(deltas.length / 2)];
+        resolve(Math.max(30, Math.min(360, Math.round(1000 / median))));
+        return;
+      }
+      window.requestAnimationFrame(sample);
+    };
+    window.requestAnimationFrame(sample);
+  });
+  if (isTauriRuntime()) {
+    void invoke<number>("set_display_refresh_rate", { hz }).catch(() => {});
+  }
+  return hz;
+}
+
 export function ptyWrite(id: string, data: string): Promise<void> {
+  if (isTauriRuntime()) {
+    // Rust pty_write is a synchronous ~100ns bounded try_send preserving strict FIFO IPC order.
+    return invoke<void>("pty_write", { id, data }).catch(() => {});
+  }
   const epoch = ptyWriteEpochs.get(id) ?? 0;
   const prev = ptyWriteChains.get(id) ?? Promise.resolve();
   const next = prev.catch(() => {}).then(async () => {
     if ((ptyWriteEpochs.get(id) ?? 0) !== epoch) {
-      return;
-    }
-    if (isTauriRuntime()) {
-      await invoke("pty_write", { id, data });
       return;
     }
     if (import.meta.env.DEV) {
@@ -591,12 +626,14 @@ export async function ptyKill(id: string): Promise<void> {
   ptyWriteChains.delete(id);
   if (isTauriRuntime()) {
     await invoke("pty_kill", { id });
+    ptyWriteEpochs.delete(id);
     return;
   }
   if (import.meta.env.DEV) {
     const mock = await loadPreviewMock();
     mock.ptyKill(id);
   }
+  ptyWriteEpochs.delete(id);
 }
 
 export async function ptyJumpDir(

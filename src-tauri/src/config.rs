@@ -285,7 +285,7 @@ fn load_config_sync() -> AppConfig {
         .sanitized();
     if cfg.ai_backend == "auto"
         && cfg.ollama_model == "llama3.2"
-        && !crate::tools::is_ollama_model_pulled("llama3.2")
+        && !crate::tools::has_ollama_model_manifest("llama3.2")
     {
         cfg.ai_backend = "ollama".to_string();
         cfg.ollama_model = DEFAULT_OLLAMA_MODEL.to_string();
