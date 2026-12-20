@@ -67,6 +67,7 @@ Configure providers anytime in **Settings (`Alt+,`) &rarr; Shell &amp; AI**:
 | :--- | :--- |
 | `Ctrl+Shift+F` | Search full 5,000-line scrollback output (regex &amp; case toggles) |
 | `Alt+T` / `Alt+←` `Alt+→` | New tab / Switch tabs |
+| `Double-click tab` / `F2` | Rename tab inline (persisted with workspace, auto-truncated) |
 | `Alt+N` / `Alt+Shift+N` | Split right / Split down |
 | `Alt+H` / `Alt+L` | Focus previous / next split pane |
 | `Alt+W` | Close active pane (or floating scratchpad) |

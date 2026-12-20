@@ -4,6 +4,20 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Inline Tab Renaming (`Double-click` / `F2`)**: Double-click any shell tab (or press `F2` while focused on a tab) to rename it in place (`Enter` or blur saves, `Escape` cancels, global terminal shortcuts guarded while typing). Long custom names truncate cleanly with ellipsis at `132px` while preserving full tooltips and automatic persistence in `sessions.json`.
+
+### Changed
+- **Intrinsic Horizon Top Panel &amp; Smooth Light-Streak Indicators**:
+  - Removed resting boxed containers from the workspace switcher, tabs, and right-side actions (`Split`, `Float`, `AI`, `Settings`) while keeping `.window-controls` untouched and preserving exact vertical alignment across the `44px` header (`contain: layout style`, zero `backdrop-filter`, zero idle animations).
+  - Sculpted active shell tabs with an `18×18px` luminous prompt-glyph micro-badge, semibold typography, whisper-fine inactive tab separators, and neutral inactive split-count pills so only the active tab's split badge carries accent color.
+  - Replaced static tab underlines and solid split-pane top bars with a GPU-accelerated sliding cosine-tapered horizon light streak (`.topbar-tab-indicator` with bounded radial upward bloom), an understated `1.5px` split-pane horizon filament, and a naturally fading radial workspace beacon and bottom horizon streak.
+
+### Fixed
+- **Previous-Tab Selection on Close (`5 → 4 → 3 → 2 → 1`)**: Fixed `removePaneById` (triggered by `Ctrl+D` / `exit` / last-pane exit) and `handleCloseTab` to always activate and focus the immediately preceding tab (`Math.max(0, idx - 1)`) instead of jumping back to the first tab.
+
 ## [0.3.10] - 2026-12-20
 
 ### Added

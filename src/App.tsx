@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AlertTriangle,
@@ -162,6 +169,13 @@ export const App: React.FC = () => {
   const [searchCaseSensitive, setSearchCaseSensitive] = useState(false);
   const [searchRegex, setSearchRegex] = useState(false);
   const [searchNotFound, setSearchNotFound] = useState(false);
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTabDraft, setEditingTabDraft] = useState("");
+  const [tabIndicator, setTabIndicator] = useState<{
+    left: number;
+    width: number;
+    ready: boolean;
+  }>({ left: 0, width: 0, ready: false });
   const [diskHistory, setDiskHistory] = useState<string[]>([]);
   const [zoxideDirs, setZoxideDirs] = useState<string[]>([]);
   const [allDirs, setAllDirs] = useState<string[]>([]);
@@ -175,10 +189,18 @@ export const App: React.FC = () => {
   const sessionsSaveTimerRef = useRef<number | null>(null);
   const lastSavedSessionsJsonRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const tabsContainerRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameFinishedRef = useRef(false);
+  const editingTabIdRef = useRef<string | null>(null);
+  editingTabIdRef.current = editingTabId;
+  const pendingFocusPaneRef = useRef<string | null>(null);
   const cwdDirtyRef = useRef(true);
   const closingRef = useRef(false);
   const activeModalRef = useRef<ActiveModal>("none");
   activeModalRef.current = activeModal;
+  const activeSessionIdRef = useRef<string>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const homeDirRef = useRef<string | null>(null);
   homeDirRef.current = homeDir;
   const overlayCacheRef = useRef({
@@ -205,10 +227,92 @@ export const App: React.FC = () => {
     (explicitPaneId?: string) => {
       const id = explicitPaneId ?? targetPaneId;
       window.requestAnimationFrame(() => {
+        if (editingTabIdRef.current !== null) return;
         focusRegisteredTerminal(id);
       });
     },
     [targetPaneId]
+  );
+  const focusActiveTerminalRef = useRef(focusActiveTerminal);
+  focusActiveTerminalRef.current = focusActiveTerminal;
+
+  useEffect(() => {
+    const paneId = pendingFocusPaneRef.current;
+    if (!paneId) return;
+    pendingFocusPaneRef.current = null;
+    focusActiveTerminalRef.current(paneId);
+  }, [sessions]);
+
+  const measureTabIndicator = useCallback(() => {
+    const container = tabsContainerRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(".tab-pill.is-active");
+    if (!activeEl) {
+      setTabIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    const nextLeft = activeEl.offsetLeft;
+    const nextWidth = activeEl.offsetWidth;
+    setTabIndicator((prev) =>
+      prev.ready && prev.left === nextLeft && prev.width === nextWidth
+        ? prev
+        : { left: nextLeft, width: nextWidth, ready: true }
+    );
+  }, []);
+
+  useLayoutEffect(() => {
+    measureTabIndicator();
+    const container = tabsContainerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    const activeEl = container.querySelector<HTMLElement>(".tab-pill.is-active");
+    const ro = new ResizeObserver(measureTabIndicator);
+    ro.observe(container);
+    if (activeEl) ro.observe(activeEl);
+    return () => ro.disconnect();
+  }, [
+    measureTabIndicator,
+    activeSession.id,
+    activeTab.id,
+    activeSession.tabs,
+    editingTabId,
+  ]);
+
+  useEffect(() => {
+    if (!editingTabId) return;
+    renameInputRef.current?.focus();
+    renameInputRef.current?.select();
+  }, [editingTabId]);
+
+  const startTabRename = useCallback((tab: TerminalTab) => {
+    renameFinishedRef.current = false;
+    editingTabIdRef.current = tab.id;
+    setEditingTabId(tab.id);
+    setEditingTabDraft(tab.title);
+  }, []);
+
+  const commitTabRename = useCallback(
+    (tabId: string, save: boolean) => {
+      if (renameFinishedRef.current) return;
+      renameFinishedRef.current = true;
+      editingTabIdRef.current = null;
+      const trimmed = editingTabDraft.trim();
+      setEditingTabId(null);
+      if (save && trimmed) {
+        setSessions((prev) =>
+          prev.map((sess) =>
+            sess.id !== activeSession.id
+              ? sess
+              : {
+                  ...sess,
+                  tabs: sess.tabs.map((t) =>
+                    t.id === tabId ? { ...t, title: trimmed } : t
+                  ),
+                }
+          )
+        );
+      }
+    },
+    [activeSession.id, editingTabDraft]
   );
 
   const handleCloseSearch = useCallback(() => {
@@ -502,6 +606,9 @@ export const App: React.FC = () => {
           };
         }
 
+        const prevActiveIdx = sess.tabs.findIndex(
+          (t) => t.id === sess.activeTabId
+        );
         let tabChanged = false;
         const nextTabs: TerminalTab[] = [];
 
@@ -537,6 +644,9 @@ export const App: React.FC = () => {
             return sess;
           }
           const freshTab = createTab(1);
+          if (sess.id === activeSessionIdRef.current) {
+            pendingFocusPaneRef.current = freshTab.activePaneId;
+          }
           return {
             ...sess,
             tabs: [freshTab],
@@ -547,10 +657,24 @@ export const App: React.FC = () => {
         const activeStillExists = nextTabs.some(
           (t) => t.id === sess.activeTabId
         );
+        if (!activeStillExists) {
+          const nextActiveTab =
+            nextTabs[
+              Math.min(Math.max(0, prevActiveIdx - 1), nextTabs.length - 1)
+            ];
+          if (sess.id === activeSessionIdRef.current) {
+            pendingFocusPaneRef.current = nextActiveTab.activePaneId;
+          }
+          return {
+            ...sess,
+            tabs: nextTabs,
+            activeTabId: nextActiveTab.id,
+          };
+        }
         return {
           ...sess,
           tabs: nextTabs,
-          activeTabId: activeStillExists ? sess.activeTabId : nextTabs[0].id,
+          activeTabId: sess.activeTabId,
         };
       })
     );
@@ -1011,11 +1135,19 @@ export const App: React.FC = () => {
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
+      setEditingTabId((cur) => {
+        if (cur === tabId) {
+          renameFinishedRef.current = true;
+          return null;
+        }
+        return cur;
+      });
       setSessions((prev) =>
         prev.map((sess) => {
           if (sess.id !== activeSession.id) return sess;
           if (sess.tabs.length <= 1) {
             const fresh = createTab(1);
+            pendingFocusPaneRef.current = fresh.activePaneId;
             return {
               ...sess,
               tabs: [fresh],
@@ -1024,14 +1156,18 @@ export const App: React.FC = () => {
           }
           const idx = sess.tabs.findIndex((t) => t.id === tabId);
           const remaining = sess.tabs.filter((t) => t.id !== tabId);
-          const nextActiveId =
-            sess.activeTabId === tabId
-              ? remaining[Math.max(0, idx - 1)].id
-              : sess.activeTabId;
+          if (sess.activeTabId === tabId) {
+            const nextActiveTab = remaining[Math.max(0, idx - 1)];
+            pendingFocusPaneRef.current = nextActiveTab.activePaneId;
+            return {
+              ...sess,
+              tabs: remaining,
+              activeTabId: nextActiveTab.id,
+            };
+          }
           return {
             ...sess,
             tabs: remaining,
-            activeTabId: nextActiveId,
           };
         })
       );
@@ -1544,6 +1680,14 @@ export const App: React.FC = () => {
         return;
       }
 
+      // Let inline tab rename input handle typing without global shortcuts hijacking it
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.classList.contains("tab-pill-rename-input")
+      ) {
+        return;
+      }
+
       // Lock Mode toggle (default Ctrl+G)
       if (matchesShortcut(e, getShortcut(config, "lock_mode"))) {
         e.preventDefault();
@@ -1874,6 +2018,7 @@ export const App: React.FC = () => {
             }`}
             title={`Sessions (${getShortcut(config, "sessions")})`}
             aria-label={`Session ${activeSession.name}, open sessions (${getShortcut(config, "sessions")})`}
+            aria-expanded={activeModal === "sessions"}
             onClick={() => {
               setAiBarOpen(false);
               setActiveModal((prev) =>
@@ -1881,13 +2026,16 @@ export const App: React.FC = () => {
               );
             }}
           >
-            <Layers size={13} aria-hidden="true" />
+            <span className="topbar-session-dot" aria-hidden="true" />
+            <Layers size={13} className="topbar-session-icon" aria-hidden="true" />
             <span className="topbar-session-name">{activeSession.name}</span>
+            <ChevronDown size={12} className="topbar-session-chevron" aria-hidden="true" />
           </button>
 
           <span className="topbar-divider" aria-hidden="true" />
 
           <div
+            ref={tabsContainerRef}
             className="topbar-tabs"
             role="tablist"
             aria-label="Terminal tabs"
@@ -1895,6 +2043,8 @@ export const App: React.FC = () => {
             {activeSession.tabs.map((tab) => {
               const isTabActive = tab.id === activeTab.id;
               const showCloseAlways = activeSession.tabs.length > 1;
+              const isEditing = editingTabId === tab.id;
+              const splitCount = collectLeafIds(tab.root).length;
               return (
                 <div
                   key={tab.id}
@@ -1902,51 +2052,122 @@ export const App: React.FC = () => {
                     showCloseAlways ? " has-multi" : ""
                   }`}
                 >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={isTabActive}
-                    className="tab-pill-trigger"
-                    title={tab.title}
-                    onClick={() => {
-                      setFloatingFocused(false);
-                      setSessions((prev) =>
-                        prev.map((sess) =>
-                          sess.id !== activeSession.id
-                            ? sess
-                            : { ...sess, activeTabId: tab.id }
-                        )
-                      );
-                      focusActiveTerminal(tab.activePaneId);
-                    }}
-                  >
-                    <Terminal
-                      size={12}
-                      className="tab-pill-icon"
-                      aria-hidden="true"
-                    />
-                    <span className="tab-pill-label">{tab.title}</span>
-                    {collectLeafIds(tab.root).length > 1 && (
-                      <span
-                        className="tab-split-count"
-                        aria-label={`${collectLeafIds(tab.root).length} split panes`}
+                  <div className="tab-pill-body">
+                    {isEditing ? (
+                      <div className="tab-pill-trigger is-editing">
+                        <span className="tab-pill-glyph" aria-hidden="true">
+                          <Terminal
+                            size={11}
+                            className="tab-pill-icon"
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <input
+                          ref={renameInputRef}
+                          type="text"
+                          className="tab-pill-rename-input"
+                          value={editingTabDraft}
+                          maxLength={48}
+                          aria-label="Rename tab"
+                          autoComplete="off"
+                          spellCheck={false}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onChange={(e) => setEditingTabDraft(e.target.value)}
+                          onBlur={() => commitTabRename(tab.id, true)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              commitTabRename(tab.id, true);
+                              focusActiveTerminal();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              commitTabRename(tab.id, false);
+                              focusActiveTerminal();
+                            }
+                          }}
+                        />
+                        {splitCount > 1 && (
+                          <span
+                            className="tab-split-count"
+                            aria-label={`${splitCount} split panes`}
+                          >
+                            {splitCount}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={isTabActive}
+                        className="tab-pill-trigger"
+                        title={`${tab.title} · Double-click to rename`}
+                        onClick={(e) => {
+                          if (e.detail >= 2) return;
+                          setFloatingFocused(false);
+                          setSessions((prev) =>
+                            prev.map((sess) =>
+                              sess.id !== activeSession.id
+                                ? sess
+                                : { ...sess, activeTabId: tab.id }
+                            )
+                          );
+                          focusActiveTerminal(tab.activePaneId);
+                        }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          startTabRename(tab);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "F2") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            startTabRename(tab);
+                          }
+                        }}
                       >
-                        {collectLeafIds(tab.root).length}
-                      </span>
+                        <span className="tab-pill-glyph" aria-hidden="true">
+                          <Terminal
+                            size={11}
+                            className="tab-pill-icon"
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <span className="tab-pill-label">{tab.title}</span>
+                        {splitCount > 1 && (
+                          <span
+                            className="tab-split-count"
+                            aria-label={`${splitCount} split panes`}
+                          >
+                            {splitCount}
+                          </span>
+                        )}
+                      </button>
                     )}
-                  </button>
-                  <button
-                    type="button"
-                    className="tab-pill-close"
-                    aria-label={`Close ${tab.title}`}
-                    title="Close tab"
-                    onClick={() => handleCloseTab(tab.id)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
+                    <button
+                      type="button"
+                      className="tab-pill-close"
+                      aria-label={`Close ${tab.title}`}
+                      title="Close tab"
+                      onClick={() => handleCloseTab(tab.id)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
+            <span
+              className="topbar-tab-indicator"
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${tabIndicator.left}px, 0, 0)`,
+                width: `${tabIndicator.width}px`,
+                opacity: tabIndicator.ready ? 1 : 0,
+              }}
+            />
           </div>
 
           <button
@@ -1983,59 +2204,70 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <button
-            type="button"
-            className="topbar-util-btn"
-            title="Split pane (Alt+N · Shift+Click to flip axis)"
-            onClick={(e) => handleSplit(e.shiftKey)}
+          <div
+            className="topbar-actions-group"
+            role="toolbar"
+            aria-label="Terminal actions"
           >
-            <Columns2 size={14} aria-hidden="true" />
-            <span className="topbar-util-label">Split</span>
-          </button>
+            <button
+              type="button"
+              className="topbar-util-btn"
+              title="Split pane (Alt+N · Shift+Click to flip axis)"
+              aria-label="Split pane (Alt+N)"
+              onClick={(e) => handleSplit(e.shiftKey)}
+            >
+              <Columns2 size={14} aria-hidden="true" />
+              <span className="topbar-util-label">Split</span>
+            </button>
 
-          <button
-            type="button"
-            className={`topbar-util-btn${
-              activeSession.floatingVisible ? " is-active" : ""
-            }`}
-            title="Floating pane (Alt+F)"
-            onClick={handleToggleFloating}
-          >
-            <AppWindow size={14} aria-hidden="true" />
-            <span className="topbar-util-label">Float</span>
-            {hasMinimizedFloating && (
-              <span className="running-dot" aria-hidden="true" />
-            )}
-          </button>
+            <button
+              type="button"
+              className={`topbar-util-btn${
+                activeSession.floatingVisible ? " is-active" : ""
+              }`}
+              title="Floating pane (Alt+F)"
+              aria-label="Floating pane (Alt+F)"
+              aria-pressed={activeSession.floatingVisible}
+              onClick={handleToggleFloating}
+            >
+              <AppWindow size={14} aria-hidden="true" />
+              <span className="topbar-util-label">Float</span>
+              {hasMinimizedFloating && (
+                <span className="running-dot" aria-hidden="true" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            className={`topbar-util-btn${aiBarOpen ? " is-active" : ""}`}
-            title="AI Command Bar (Alt+A)"
-            onClick={handleToggleAiBar}
-          >
-            <Sparkles size={14} aria-hidden="true" />
-            <span className="topbar-util-label">AI</span>
-          </button>
+            <button
+              type="button"
+              className={`topbar-util-btn is-ai${aiBarOpen ? " is-active" : ""}`}
+              title="AI Command Bar (Alt+A)"
+              aria-label="AI Command Bar (Alt+A)"
+              aria-pressed={aiBarOpen}
+              onClick={handleToggleAiBar}
+            >
+              <Sparkles size={14} aria-hidden="true" />
+              <span className="topbar-util-label">AI</span>
+            </button>
 
-          <button
-            type="button"
-            className={`topbar-util-btn${
-              activeModal === "settings" ? " is-active" : ""
-            }`}
-            title="Settings (Alt+,)"
-            aria-label="Settings (Alt+,)"
-            onClick={() => {
-              setAiBarOpen(false);
-              setSettingsInitialSection("appearance");
-              setActiveModal((prev) =>
-                prev === "settings" ? "none" : "settings"
-              );
-            }}
-          >
-            <Settings size={14} aria-hidden="true" />
-            <span className="topbar-util-label">Settings</span>
-          </button>
+            <button
+              type="button"
+              className={`topbar-util-btn${
+                activeModal === "settings" ? " is-active" : ""
+              }`}
+              title="Settings (Alt+,)"
+              aria-label="Settings (Alt+,)"
+              onClick={() => {
+                setAiBarOpen(false);
+                setSettingsInitialSection("appearance");
+                setActiveModal((prev) =>
+                  prev === "settings" ? "none" : "settings"
+                );
+              }}
+            >
+              <Settings size={14} aria-hidden="true" />
+              <span className="topbar-util-label">Settings</span>
+            </button>
+          </div>
 
           <span className="topbar-divider" aria-hidden="true" />
 

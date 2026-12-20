@@ -18,7 +18,7 @@ It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling 
 ## 2. Window Chrome, Tabs &amp; Persistent Workspaces
 
 ### Frameless Title Bar &amp; Shell Selector
-- A single `44px` draggable frameless header hosts the **Workspace switcher pill** (`Ctrl+Shift+O`), borderless tab pills (`Alt+T`, `Alt+←` / `Alt+→`), quick actions (**Split**, **Float**, **AI**, **Settings**), and native window controls.
+- A single `44px` draggable frameless header hosts the smooth-fade **Workspace switcher** (`Ctrl+Shift+O`), sculpted borderless **Horizon Tabs** (`Alt+T`, `Alt+←` / `Alt+→`, inline rename via `Double-click` or `F2` with `132px` ellipsis truncation, GPU-accelerated sliding horizon light-streak indicator, and backward `5 → 4 → 3 → 2 → 1` focus on tab close), quick actions (**Split**, **Float**, **AI**, **Settings**), and native window controls.
 - Auto-detected shell profiles are selectable in **Settings (`Alt+,`) → Shell &amp; AI**:
   - **Windows**: PowerShell 7 (`pwsh`), Windows PowerShell, Git Bash (when detected), WSL, and Command Prompt (`cmd`).
   - **Linux**: Bash, Zsh, Fish, and Nushell.
