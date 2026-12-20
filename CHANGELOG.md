@@ -4,7 +4,7 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.11] - 2026-12-20
 
 ### Added
 - **Inline Tab Renaming (`Double-click` / `F2`)**: Double-click any shell tab (or press `F2` while focused on a tab) to rename it in place (`Enter` or blur saves, `Escape` cancels, global terminal shortcuts guarded while typing). Long custom names truncate cleanly with ellipsis at `132px` while preserving full tooltips and automatic persistence in `sessions.json`.
@@ -186,6 +186,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.11]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.10...v0.3.11
 [0.3.10]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.7...v0.3.8
