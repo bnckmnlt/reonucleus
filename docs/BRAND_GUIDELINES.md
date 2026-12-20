@@ -16,7 +16,7 @@ Brand sources are stored in [`.design/logo/`](../.design/logo/) and packaged des
 | --- | --- | --- |
 | **App Icon / Symbol (Split Nucleus)** | `.design/logo/reonucleus-symbol.svg` | Desktop app tile, taskbar icon, favicon, About header |
 | **Horizontal Lockup (Light &amp; Dark Adaptive)** | `.design/logo/reonucleus-horizontal.svg` | README masthead, documentation headers, release banners |
-| **Native Desktop Icons** | `src-tauri/icons/icon.png`, `icon.ico`, `32x32.png`, `128x128.png` | Linux `.desktop` launcher &amp; Windows PE executable resource icon |
+| **Native Desktop Icons** | `src-tauri/icons/icon.png`, `icon.ico` | Linux `.desktop` launcher &amp; Windows PE executable resource icon |
 
 ---
 

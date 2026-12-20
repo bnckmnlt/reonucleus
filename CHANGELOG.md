@@ -4,6 +4,28 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.10] - 2026-12-20
+
+### Added
+- **Application-Layer Display Refresh Rate Matching (`30–360 Hz`)**: Automatically measures the active monitor's native `requestAnimationFrame` cadence (re-synced on window `focus` and `resize` when moving across displays, with zero OS or system-level modifications) and adapts both the Rust PTY burst coalescer (`3ms` @ 60 Hz &rarr; `2ms` @ 90 Hz &rarr; `1ms` @ 120–360 Hz via `set_display_refresh_rate`) and the frontend DEC Mode `2026` frame-hold window (`~2` native frames: `33ms` @ 60 Hz &rarr; `17ms` @ 120 Hz &rarr; `14ms` @ 144 Hz &rarr; `12ms` @ 240 Hz).
+- **Smooth Terminal & AI CLI Scrolling**: Enabled `@xterm/xterm` `smoothScrollDuration: 110` (disabled automatically under `prefers-reduced-motion: reduce`), added a fractional pixel wheel accumulator (`accumulateWheelLines`) with `rAF`-coalesced scroll flushing for trackpads and high-DPI mice, and replaced the `80ms` `setInterval` drag edge-scroller with a native `rAF` delta-time loop.
+
+### Changed
+- **Cross-Platform Startup, PTY I/O & Overlay Performance**:
+  - Removed eager 4 MB shell history reads on app startup (`Ctrl+R` loads on demand) and replaced the legacy startup Ollama TCP probe in `config.rs` with a local manifest check (`has_ollama_model_manifest`).
+  - Added 30-second TTL caches for `resolve_tool_binary` and `list_shells_sync` (invalidated automatically when Tool Setup finishes), metadata-keyed (`size + mtime`) caching for `load_history`, and a 15-second single-pass `walk_home_both` cache shared between `Alt+C` (`list_dirs`) and `Ctrl+T` (`list_files`).
+  - Added zero-copy UTF-8 decoding (`decode_utf8_owned`), raised PTY burst coalescing to `128 KiB` (keeping `<1 KB` interactive echoes at `0ms`), guarded `extract_osc_cwd` behind `data.contains("\x1b]")`, converted `pty_write` to a synchronous ~100ns in-memory FIFO `try_send` bypassing JS roundtrip serialization, moved DEC Mode `2026` scanning to incremental $O(N)$ per-chunk tracking, and throttled hidden-tab writes to `120ms` / `128 KiB` with immediate flush on tab switch.
+  - Memoized `QuickOverlay` with pre-deduplicated, pre-lowercased `baseRows` for zero-allocation keystroke filtering, and added CSS `contain: layout style paint` on `.terminal-xterm-host` plus `will-change: opacity` on `.xterm.focus .xterm-cursor-layer`.
+- **Dead Code & Orphaned Asset Cleanup**: Removed 4 unreferenced logo exploration drafts (`.design/logo/concept-{a,b,c}.svg`, `concepts.svg`), unused `PaneItem` type in `src/types.ts`, 5 unused CSS selectors in `src/styles.css`, and synced icon references in `docs/BRAND_GUIDELINES.md`.
+- **Open-Source Documentation Polish**: Aligned `README.md` layout, badges, comparison table, tech stack, and navigation conventions with standard release presentation.
+
+### Fixed
+- **Eliminated Background Re-Render & Disk `sync_all()` Storms**: Fixed `ptyGetCwds` polling (`3s` interval) to return the existing `sessions` reference unchanged when no CWD changed, relaxed `sessions.json` save debounce to `1.2s` with payload deduplication and retry on transient error, and fixed `walk_home_entries` early-exit (`continue` &rarr; `break`) on limit/timeout.
+- **Reduced Hangs & Forced Quits**: Hardened `PtyManager::kill_all` with a bounded `200ms` lock retry loop so transient locks never silently skip terminating child shells, wired `WindowEvent::Destroyed` PTY teardown in `main.rs`, moved `pty_get_cwds` off the main UI thread (`async fn` + `spawn_blocking` releasing `sessions.lock()` before `/proc` I/O), and cleaned up lingering module-level timers, `activeDropPaneId`, and `ptyWriteEpochs` on pane unmount/kill.
+
+### Security
+- **PTY Bounds, Symlink Guards & Paste Sanitization**: Enforced a `1 MiB` per-write payload cap, printable-ASCII session ID validation (`<= 128` bytes), and a `64`-session active cap in `pty.rs`; refused symlink overwrites when installing managed tools into `~/.local/bin/` (`installer.rs`); refused symlink deletion on Windows `.old` cleanup and added `/target/release-local/` to `is_cargo_target_path` (`updater.rs`); and hardened `sanitizeBracketedPaste` to strip `\x1b[200~`, `\x9b200~`, and NUL bytes.
+
 ## [0.3.9] - 2026-12-19
 
 ### Added
@@ -150,6 +172,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.10]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.8...v0.3.9
 [0.3.8]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.7...v0.3.8
 [0.3.7]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.6...v0.3.7
