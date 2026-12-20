@@ -210,24 +210,19 @@ pub fn has_ollama_model_manifest(model: &str) -> bool {
             return true;
         }
     }
-    if dirs::home_dir()
+    let in_home = dirs::home_dir()
         .map(|home| home.join(".ollama").join("models").join(&rel).is_file())
-        .unwrap_or(false)
-    {
-        return true;
-    }
+        .unwrap_or(false);
     #[cfg(unix)]
-    {
-        for sys_dir in [
-            "/usr/share/ollama/.ollama/models",
-            "/var/lib/ollama/.ollama/models",
-        ] {
-            if Path::new(sys_dir).join(&rel).is_file() {
-                return true;
-            }
-        }
-    }
-    false
+    let in_sys = [
+        "/usr/share/ollama/.ollama/models",
+        "/var/lib/ollama/.ollama/models",
+    ]
+    .iter()
+    .any(|sys_dir| Path::new(sys_dir).join(&rel).is_file());
+    #[cfg(not(unix))]
+    let in_sys = false;
+    in_home || in_sys
 }
 
 fn is_installed(bin: &str) -> bool {
