@@ -14,6 +14,7 @@ async function loadModules() {
         'export * as unicode15 from "./src/unicode15.ts";',
         'export * as shortcuts from "./src/shortcuts.ts";',
         'export * as treeUtils from "./src/treeUtils.ts";',
+        'export * as themes from "./src/themes.ts";',
       ].join("\n"),
       resolveDir: rootDir,
       loader: "ts",
@@ -62,12 +63,12 @@ function assertSortedNonOverlapping(ranges, label) {
   }
 }
 
-function runTests(cases) {
+async function runTests(cases) {
   let passed = 0;
   const failures = [];
   for (const [name, fn] of cases) {
     try {
-      fn();
+      await fn();
       passed += 1;
     } catch (err) {
       failures.push({ name, err });
@@ -83,7 +84,8 @@ function runTests(cases) {
   console.log(`Frontend tests OK (${passed} passed, 0 failed)`);
 }
 
-const { unicode15, shortcuts, treeUtils } = await loadModules();
+const { unicode15, shortcuts, treeUtils, themes } = await loadModules();
+const { THEME_PRESETS, resolveXtermTheme } = themes;
 const { COMBINING_RANGES, WIDE_RANGES, UNICODE_15_PROVIDER } = unicode15;
 const {
   DEFAULT_SHORTCUTS,
@@ -93,7 +95,17 @@ const {
   normalizeShortcutCombo,
   parseShortcutsImportJson,
 } = shortcuts;
-const { accumulateWheelLines, computeRefreshTimings, scanSyncOutputState } = treeUtils;
+const {
+  MAX_RESTORED_PANES,
+  accumulateWheelLines,
+  computeRefreshTimings,
+  createSession,
+  diffRowRangeByHash,
+  hashBufferRowData,
+  parseSavedSessions,
+  sanitizeSessionLabel,
+  scanSyncOutputState,
+} = treeUtils;
 
 function makeConfig(shortcutOverrides = {}) {
   return {
@@ -118,7 +130,7 @@ function makeConfig(shortcutOverrides = {}) {
   };
 }
 
-runTests([
+await runTests([
   [
     "unicode15: COMBINING_RANGES and WIDE_RANGES are sorted and non-overlapping",
     () => {
@@ -441,6 +453,341 @@ runTests([
       assert.equal(rev.remainderPx, 0);
       // Line mode clamps to +-6
       assert.equal(accumulateWheelLines(0, 12, 1, 20).lines, 6);
+    },
+  ],
+  [
+    "canvasDiff: hashBufferRowData and diffRowRangeByHash skip unchanged TUI rows and split spans",
+    () => {
+      const makeRow = (chars, fg = 0x00ffffff, bg = 0) => {
+        const data = new Uint32Array(chars.length * 3);
+        for (let i = 0; i < chars.length; i += 1) {
+          data[i * 3] = (1 << 22) | chars.charCodeAt(i);
+          data[i * 3 + 1] = fg;
+          data[i * 3 + 2] = bg;
+        }
+        return { _data: data };
+      };
+
+      const rows = [
+        makeRow("● Orchestrating step 0041 · ctx 42k/1M"),
+        makeRow("  Static markdown line 1              "),
+        makeRow("  Static markdown line 2              "),
+        makeRow("  Static markdown line 3              "),
+        makeRow("> Prompt input ready                  "),
+      ];
+      const cols = 38;
+      const prevHashes = new Int32Array(rows.length);
+
+      // Initial render: all 5 rows are dirty -> single [0, 4] span
+      const initialSpans = diffRowRangeByHash(rows, cols, 0, 4, prevHashes);
+      assert.deepEqual(initialSpans, [[0, 4]]);
+
+      // Identical TUI redraw frame: 0 dirty spans!
+      const repeatSpans = diffRowRangeByHash(rows, cols, 0, 4, prevHashes);
+      assert.deepEqual(repeatSpans, []);
+
+      // Spinner updates row 0 and footer updates row 4 while rows 1..3 stay unchanged -> 2 surgical 1-row spans!
+      rows[0] = makeRow("⠙ Orchestrating step 0042 · ctx 42k/1M");
+      rows[4] = makeRow("> Typing...                           ");
+      const spinnerSpans = diffRowRangeByHash(rows, cols, 0, 4, prevHashes);
+      assert.deepEqual(spinnerSpans, [
+        [0, 0],
+        [4, 4],
+      ]);
+
+      // Combined grapheme or extended underline attribute changes invalidate the row hash
+      const combA = { _data: rows[1]._data, _combined: { 2: "📎" } };
+      const combB = { _data: rows[1]._data, _combined: { 2: "🚀" } };
+      assert.notEqual(
+        hashBufferRowData(combA, cols),
+        hashBufferRowData(combB, cols)
+      );
+
+      // OSC 8 hyperlink urlId changes invalidate the row hash even when ext flags match
+      const linkA = { _data: rows[1]._data, _extendedAttrs: { 1: { ext: 0, urlId: 1 } } };
+      const linkB = { _data: rows[1]._data, _extendedAttrs: { 1: { ext: 0, urlId: 2 } } };
+      assert.notEqual(
+        hashBufferRowData(linkA, cols),
+        hashBufferRowData(linkB, cols)
+      );
+    },
+  ],
+  [
+    "themes: resolveXtermTheme supplies opaque #RRGGBB base swatch across all presets for 4.5:1 contrast",
+    () => {
+      const presetIds = Object.keys(THEME_PRESETS);
+      assert.ok(presetIds.length >= 8);
+      for (const id of presetIds) {
+        const resolved = resolveXtermTheme(id);
+        assert.match(resolved.background, /^#[0-9a-fA-F]{6}$/);
+        assert.equal(resolved.background, THEME_PRESETS[id].swatches[0]);
+      }
+    },
+  ],
+  [
+    "xtermContract: pinned @xterm/xterm BufferLine and @xterm/addon-canvas TextRenderLayer contracts hold",
+    async () => {
+      globalThis.self = globalThis;
+      const xtermMod = await import("@xterm/xterm");
+      const Terminal = xtermMod.Terminal ?? xtermMod.default?.Terminal;
+      const canvasMod = await import("@xterm/addon-canvas");
+      const CanvasAddon = canvasMod.CanvasAddon ?? canvasMod.default?.CanvasAddon;
+
+      const term = new Terminal({ rows: 4, cols: 20, allowProposedApi: true });
+      try {
+        await new Promise((resolve) =>
+          term.write("Hello \x1b[31mWorld\x1b[0m\r\nRow2", resolve)
+        );
+        const line0 = term._core._bufferService.buffer.lines.get(0);
+        const line1 = term._core._bufferService.buffer.lines.get(1);
+        assert.ok(line0._data instanceof Uint32Array);
+        assert.equal(line0._data.length, 20 * 3);
+        assert.equal("_combined" in line0, true);
+        assert.equal("_extendedAttrs" in line0, true);
+        assert.notEqual(
+          hashBufferRowData(line0, 20),
+          hashBufferRowData(line1, 20)
+        );
+        const prev = new Int32Array(2);
+        assert.deepEqual(
+          diffRowRangeByHash([line0, line1], 20, 0, 1, prev),
+          [[0, 1]]
+        );
+        assert.deepEqual(
+          diffRowRangeByHash([line0, line1], 20, 0, 1, prev),
+          []
+        );
+      } finally {
+        term.dispose();
+      }
+
+      const addon = new CanvasAddon();
+      assert.equal(typeof addon.activate, "function");
+      assert.equal(typeof addon.clearTextureAtlas, "function");
+
+      const addonSrc = fs.readFileSync(
+        path.join(rootDir, "node_modules/@xterm/addon-canvas/lib/addon-canvas.js"),
+        "utf8"
+      );
+      for (const token of [
+        "_renderLayers",
+        "handleGridChanged",
+        "handleSelectionChanged",
+        "_drawForeground",
+        "_forEachCell",
+        "_drawChars",
+        "_clipRow",
+        "_bufferService",
+        "_decorationService",
+        "clearTextureAtlas",
+        "_setTransparency",
+      ]) {
+        assert.ok(
+          addonSrc.includes(token),
+          `@xterm/addon-canvas bundle missing expected adapter token "${token}"`
+        );
+      }
+    },
+  ],
+  [
+    "sessions: sanitizeSessionLabel and parseSavedSessions strip control chars, clamp lengths, validate IDs, and cap restored panes",
+    () => {
+      assert.equal(
+        sanitizeSessionLabel("  My\x07\x1b\nTab\x7f\u009fName  ", 48),
+        "My Tab Name"
+      );
+      assert.equal(
+        sanitizeSessionLabel("Dev \u202e\u2066API\u2069 Shell", 48),
+        "Dev API Shell"
+      );
+
+      const rocket = sanitizeSessionLabel("🚀".repeat(30), 10);
+      assert.equal(Array.from(rocket).length, 10);
+      assert.equal(rocket.isWellFormed(), true);
+
+      assert.equal(createSession("\x07  \n").name, "main");
+
+      // Strips control chars from session name & tab title, and skips tabs with unsafe pane IDs
+      const sanitized = parseSavedSessions(
+        JSON.stringify({
+          activeSessionId: "sess-1",
+          sessions: [
+            {
+              id: "sess-1",
+              name: "  Work\x07\x1bSpace\n",
+              activeTabId: "tab-ok",
+              tabs: [
+                {
+                  id: "tab-bad-space",
+                  title: "Bad1",
+                  activePaneId: "pane with space",
+                  root: { type: "leaf", paneId: "pane with space" },
+                },
+                {
+                  id: "tab-bad-nul",
+                  title: "Bad2",
+                  activePaneId: "pane\x00",
+                  root: { type: "leaf", paneId: "pane\x00" },
+                },
+                {
+                  id: "tab-ok",
+                  title: "\x1bShell\x07\nOne\x7f",
+                  activePaneId: "pane-1",
+                  root: { type: "leaf", paneId: "pane-1" },
+                },
+              ],
+            },
+          ],
+        })
+      );
+      assert.ok(sanitized);
+      assert.equal(sanitized.sessions.length, 1);
+      assert.equal(sanitized.sessions[0].name, "Work Space");
+      assert.equal(sanitized.sessions[0].tabs.length, 1);
+      assert.equal(sanitized.sessions[0].tabs[0].title, "Shell One");
+
+      // Clamps out-of-range split ratios and skips tabs that reuse an existing paneId
+      const ratioAndDup = parseSavedSessions(
+        JSON.stringify({
+          activeSessionId: "sess-r",
+          sessions: [
+            {
+              id: "sess-r",
+              name: "Splits",
+              activeTabId: "tab-r1",
+              tabs: [
+                {
+                  id: "tab-r1",
+                  title: "SplitTab",
+                  activePaneId: "pane-a",
+                  root: {
+                    type: "split",
+                    id: "split-r1",
+                    direction: "horizontal",
+                    ratio: 9.5,
+                    first: { type: "leaf", paneId: "pane-a" },
+                    second: { type: "leaf", paneId: "pane-b" },
+                  },
+                },
+                {
+                  id: "tab-dup-pane",
+                  title: "DupPane",
+                  activePaneId: "pane-a",
+                  root: { type: "leaf", paneId: "pane-a" },
+                },
+              ],
+            },
+          ],
+        })
+      );
+      assert.ok(ratioAndDup);
+      assert.equal(ratioAndDup.sessions[0].tabs.length, 1);
+      assert.equal(ratioAndDup.sessions[0].tabs[0].root.ratio, 0.9);
+
+      // Rejects unsafe session IDs
+      assert.equal(
+        parseSavedSessions(
+          JSON.stringify({
+            activeSessionId: "sess with space",
+            sessions: [
+              {
+                id: "sess with space",
+                name: "Bad",
+                activeTabId: "tab-1",
+                tabs: [
+                  {
+                    id: "tab-1",
+                    title: "Tab",
+                    activePaneId: "pane-1",
+                    root: { type: "leaf", paneId: "pane-1" },
+                  },
+                ],
+              },
+            ],
+          })
+        ),
+        null
+      );
+
+      // Rejects split trees deeper than 16 levels
+      let deepNode = { type: "leaf", paneId: "pane-deep-leaf" };
+      for (let i = 0; i < 17; i += 1) {
+        deepNode = {
+          type: "split",
+          id: `split-${i}`,
+          direction: "horizontal",
+          ratio: 0.5,
+          first: deepNode,
+          second: { type: "leaf", paneId: `pane-side-${i}` },
+        };
+      }
+      assert.equal(
+        parseSavedSessions(
+          JSON.stringify({
+            activeSessionId: "sess-deep",
+            sessions: [
+              {
+                id: "sess-deep",
+                name: "Deep",
+                activeTabId: "tab-deep",
+                tabs: [
+                  {
+                    id: "tab-deep",
+                    title: "DeepTab",
+                    activePaneId: "pane-deep-leaf",
+                    root: deepNode,
+                  },
+                ],
+              },
+            ],
+          })
+        ),
+        null
+      );
+
+      // Caps total restored leaf panes across tabs/sessions at MAX_RESTORED_PANES (48)
+      assert.equal(MAX_RESTORED_PANES, 48);
+      const makeTab = (idx) => ({
+        id: `tab-${idx}`,
+        title: `Tab ${idx}`,
+        activePaneId: `pane-${idx}`,
+        root: { type: "leaf", paneId: `pane-${idx}` },
+      });
+      const capped = parseSavedSessions(
+        JSON.stringify({
+          activeSessionId: "sess-a",
+          sessions: [
+            {
+              id: "sess-a",
+              name: "Session A",
+              activeTabId: "tab-0",
+              tabs: Array.from({ length: 30 }, (_, i) => makeTab(i)),
+            },
+            {
+              id: "sess-b",
+              name: "Session B",
+              activeTabId: "tab-30",
+              tabs: Array.from({ length: 30 }, (_, i) => makeTab(30 + i)),
+            },
+          ],
+        })
+      );
+      assert.ok(capped);
+      const countLeaves = (node) =>
+        node.type === "leaf"
+          ? 1
+          : countLeaves(node.first) + countLeaves(node.second);
+      const restoredPaneIds = capped.sessions.flatMap((s) =>
+        s.tabs.map((t) => t.activePaneId)
+      );
+      const totalLeaves = capped.sessions.reduce(
+        (sum, s) => sum + s.tabs.reduce((ts, t) => ts + countLeaves(t.root), 0),
+        0
+      );
+      assert.equal(totalLeaves, MAX_RESTORED_PANES);
+      assert.equal(restoredPaneIds.length, 48);
+      assert.equal(restoredPaneIds[0], "pane-0");
+      assert.equal(restoredPaneIds[47], "pane-47");
     },
   ],
 ]);

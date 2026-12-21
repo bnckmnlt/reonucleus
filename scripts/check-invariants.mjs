@@ -216,6 +216,51 @@ for (const [file, nonTest] of nonTestSources.entries()) {
   }
 }
 
+// 10. xterm canvas animation / will-change ban & exact @xterm version pin
+if (pkg.dependencies?.["@xterm/xterm"] !== "5.5.0") {
+  errors.push(
+    `package.json must pin "@xterm/xterm" to exact "5.5.0" (got ${JSON.stringify(pkg.dependencies?.["@xterm/xterm"])})`
+  );
+}
+if (pkg.dependencies?.["@xterm/addon-canvas"] !== "0.7.0") {
+  errors.push(
+    `package.json must pin "@xterm/addon-canvas" to exact "0.7.0" (got ${JSON.stringify(pkg.dependencies?.["@xterm/addon-canvas"])})`
+  );
+}
+for (const m of cssNoComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+  const selectorRaw = m[1].trim();
+  const body = m[2];
+  if (!/\banimation(?:-name)?\s*:|\bwill-change\s*:/.test(body)) continue;
+  const selectors = selectorRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const sel of selectors) {
+    if (/\.xterm-[a-z-]+-layer\b/.test(sel) || /\.terminal-xterm-host\b[^,{]*\bcanvas\b/.test(sel)) {
+      errors.push(
+        `src/styles.css applies animation or will-change on "${sel}" (triggers continuous CPU readbacks under WEBKIT_DISABLE_DMABUF_RENDERER=1)`
+      );
+    }
+  }
+}
+
+// 11. SECURITY.md capability parity
+const defaultCap = JSON.parse(readText("src-tauri/capabilities/default.json"));
+const securityMd = readText("SECURITY.md");
+for (const perm of defaultCap.permissions ?? []) {
+  if (typeof perm !== "string") continue;
+  const parts = perm.split(":");
+  const token = parts.length > 2 ? parts[parts.length - 1] : perm;
+  if (!securityMd.includes(token)) {
+    errors.push(
+      `SECURITY.md is missing capability token "${token}" from src-tauri/capabilities/default.json ("${perm}")`
+    );
+  }
+}
+if (securityMd.includes("is-maximized")) {
+  errors.push(`SECURITY.md lists stale capability "is-maximized"`);
+}
+
 if (errors.length > 0) {
   for (const err of errors) {
     console.error(`Invariant violation: ${err}`);

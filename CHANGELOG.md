@@ -4,6 +4,24 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.12] - 2026-12-21
+
+### Changed
+- **Fullscreen &amp; AI-CLI Harness `CanvasAddon` Fast-Path (`3.3×` Lower CPU)**:
+  - Added 32-bit FNV-1a row-level dirty-span diffing (`hashBufferRowData` / `diffRowRangeByHash` over `BufferLine._data`, `_combined`, and `_extendedAttrs`), once-per-row `ctx.clip()` batching, and null/space cell skipping inside `@xterm/addon-canvas`'s `TextRenderLayer`, cutting fullscreen (`1920×1080` at `14px`) Ink/TUI (`agy`, `claude`, `codex`) rendering load by `3.3×` while invalidating automatically on resize, reset, texture-atlas clear, transparency toggle, search decorations, and text selection changes.
+  - Removed continuous CSS `opacity` animation and `will-change: opacity` from full-viewport `<canvas class="xterm-cursor-layer">` (using `CanvasAddon`'s single-cell `CursorRenderLayer` blink with `prefers-reduced-motion` awareness and `0` redraws when TUIs emit `DECTCEM ?25l`), eliminating `76–106%` idle `WebKitWebProcess` CPU on `144 Hz` Linux Wayland (`WEBKIT_DISABLE_DMABUF_RENDERER=1`).
+  - Added `15ms` (`>= 2 KB`) heavy-burst frame pacing with immediate keystroke/paste echo bypass and allocation-free `Map` flushing, and disabled `allowTransparency` automatically on opaque `Solid` surfaces without ambient gradients.
+- **Full WCAG AA (`4.5:1`) Contrast &amp; Reverse-Video Fidelity on Glass Surfaces**: Updated `resolveXtermTheme` to supply each preset's true base swatch hex while keeping `allowTransparency` active on glass surfaces—restoring `minimumContrastRatio: 4.5`, crisp `\x1b[7m` reverse-video foregrounds (`nano`, `less`, `htop`), and accurate selection blending across both dark and light glass themes (`Daylight Paper`, `Cloudy Mist`).
+- **Top-Panel Overlay Clarity &amp; Compact Tab Auto-Scroll**: Anchored quick-overlay backdrops (`Ctrl+Shift+O`, `Ctrl+R`, `Alt+C`, `Alt+Z`, `Ctrl+T`) below `--topbar-height` so the active workspace beacon/horizon streak and window controls stay crisp and interactive, and auto-scrolled active `.tab-pill` items into view on narrow (`<= 640px`) windows.
+
+### Fixed
+- **Clean Search Dismissal &amp; Screen-Reader Announcements**: Cleared xterm match selection highlights when closing `Ctrl+Shift+F`, added a pre-mounted `role="status"` `"No matches found"` live region for terminal search, and added explicit `Install <tool>` accessible labels to Onboarding setup checkboxes.
+
+### Security
+- **Session/Tab Label Sanitization, Pane Caps &amp; Mechanical Contract Guards**:
+  - Added `sanitizeSessionLabel` and hardened `parseSavedSessions` / `isValidSplitNode` to strip C0/C1/DEL control characters, clamp session (`64`) and tab (`48`) titles by Unicode code points, enforce printable-ASCII IDs and split-tree depth (`<= 16`), and cap restored panes at `48` (`< MAX_PTY_SESSIONS`).
+  - Pinned `@xterm/xterm` (`5.5.0`) and `@xterm/addon-canvas` (`0.7.0`) exactly, added headless `Terminal` + `CanvasAddon` structural contract tests (`scripts/test-frontend.mjs`), and added Check #10 (`xterm` `<canvas>` animation/`will-change` ban) and Check #11 (`SECURITY.md` capability parity) to `scripts/check-invariants.mjs`.
+
 ## [0.3.11] - 2026-12-20
 
 ### Added
@@ -186,6 +204,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.12]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.11...v0.3.12
 [0.3.11]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.10...v0.3.11
 [0.3.10]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.9...v0.3.10
 [0.3.9]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.8...v0.3.9

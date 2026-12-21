@@ -23,7 +23,7 @@ Reonucleus runs locally as a native Rust + Tauri v2 desktop terminal and enforce
 
 ### 1. Strict Tauri v2 CSP &amp; Least-Privilege Capabilities
 - **Locked Content Security Policy**: [`src-tauri/tauri.conf.json`](./src-tauri/tauri.conf.json) enforces `default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost`, blocking remote scripts, external fetches, and inline script execution inside the WebView.
-- **Minimal Window Capabilities**: [`src-tauri/capabilities/default.json`](./src-tauri/capabilities/default.json) grants only frameless window chrome actions (`minimize`, `toggle-maximize`, `is-maximized`, `close`, `start-dragging`) with zero arbitrary WebView shell-execution plugin enabled.
+- **Minimal Window Capabilities**: [`src-tauri/capabilities/default.json`](./src-tauri/capabilities/default.json) grants only `core:default` and frameless window chrome permissions (`allow-start-dragging`, `allow-minimize`, `allow-toggle-maximize`, `allow-close`, `allow-show`) with zero arbitrary WebView shell-execution plugin enabled.
 
 ### 2. Terminal Input, Bracketed-Paste &amp; Command Hardening
 - **Bracketed-Paste Sanitization &amp; PTY Input Bounds**: Non-executed pastes and AI **Insert** actions strip `\x1b[200~` / `\x1b[201~` / `\x9b200~` / `\x9b201~` escape terminators, NUL bytes, and bare `\r` newlines to prevent paste-jacking breakouts from executing unintended commands. `pty_write` enforces a `1 MiB` per-call payload cap, and `pty_spawn` validates printable-ASCII session IDs (`<= 128` bytes) and caps active sessions at `64`.

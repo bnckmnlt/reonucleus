@@ -3,16 +3,21 @@ import { Terminal } from "@xterm/xterm";
 import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
-import { resolveTerminalFontFamily, THEME_PRESETS } from "../themes";
+import {
+  resolveTerminalFontFamily,
+  resolveXtermTheme,
+} from "../themes";
 import { UNICODE_15_PROVIDER } from "../unicode15";
 import {
   accumulateWheelLines,
   computeRefreshTimings,
+  diffRowRangeByHash,
   isAiCliLaunchCommand,
   isAiCliTitle,
   sanitizeCliCopyTextJs,
   scanSyncOutputState,
   selectionHasAiCliMarkersJs,
+  type RawBufferLineLike,
 } from "../treeUtils";
 import {
   isTauriRuntime,
@@ -53,6 +58,7 @@ interface RegisteredTerminal {
   sel: PaneSelectionState;
   title: string;
   launchedAiCli: boolean;
+  hasSearchSelection: boolean;
 }
 
 type XtermInternal = {
@@ -131,11 +137,17 @@ const paneVisible = new Map<string, boolean>();
 const syncHoldSince = new Map<string, number>();
 const syncTail = new Map<string, string>();
 const syncActive = new Map<string, boolean>();
+const lastHeavyFlushAt = new Map<string, number>();
 let writeFlushRafId: number | null = null;
 let syncFallbackTimerId: number | null = null;
+let heavyPaceTimerId: number | null = null;
 let hiddenFlushTimerId: number | null = null;
 let syncMaxHoldMs = computeRefreshTimings(60).syncMaxHoldMs;
 const SYNC_MAX_HOLD_BYTES = 262_144;
+// Pace heavy (> 2 KB) TUI full-screen bursts to ~60fps (15ms) so 120–360 Hz displays never
+// starve input events or burn CPU on back-to-back partial TUI redraws; small (< 2 KB) echoes stay 0-wait.
+const HEAVY_BURST_MIN_BYTES = 2_048;
+const HEAVY_BURST_MIN_INTERVAL_MS = 15;
 const HIDDEN_FLUSH_DELAY_MS = 120;
 const HIDDEN_FLUSH_MAX_BYTES = 131_072;
 
@@ -156,10 +168,16 @@ function flushPendingWrites(includeHidden = false): void {
     window.clearTimeout(syncFallbackTimerId);
     syncFallbackTimerId = null;
   }
+  if (heavyPaceTimerId !== null) {
+    window.clearTimeout(heavyPaceTimerId);
+    heavyPaceTimerId = null;
+  }
+  const now = performance.now();
   let minRemainMs: number | null = null;
+  let minPaceRemainMs: number | null = null;
   let hasHiddenSyncHold = false;
   let needsHiddenFlush = false;
-  for (const [id, chunks] of Array.from(pendingWrites.entries())) {
+  for (const [id, chunks] of pendingWrites) {
     if (chunks.length === 0) {
       pendingWrites.delete(id);
       pendingWriteBytes.delete(id);
@@ -174,7 +192,6 @@ function flushPendingWrites(includeHidden = false): void {
     }
     // Hold open DEC Mode 2026 synchronized frames briefly so TUIs update atomically without tearing.
     if (syncActive.get(id)) {
-      const now = performance.now();
       const started = syncHoldSince.get(id) ?? now;
       if (!syncHoldSince.has(id)) {
         syncHoldSince.set(id, now);
@@ -189,6 +206,18 @@ function flushPendingWrites(includeHidden = false): void {
       // Reset syncActive on timeout so an unclosed frame never stalls later echoes.
       syncActive.set(id, false);
     }
+    // Coalesce rapid heavy (> 2 KB) TUI burst redraws on 120–360 Hz displays while keeping < 2 KB keystroke echoes immediate.
+    if (isVisible && bytes >= HEAVY_BURST_MIN_BYTES && bytes < SYNC_MAX_HOLD_BYTES) {
+      const prevHeavy = lastHeavyFlushAt.get(id) ?? -Infinity;
+      const sinceHeavy = now - prevHeavy;
+      if (sinceHeavy < HEAVY_BURST_MIN_INTERVAL_MS) {
+        const paceRemain = Math.max(1, Math.ceil(HEAVY_BURST_MIN_INTERVAL_MS - sinceHeavy));
+        minPaceRemainMs =
+          minPaceRemainMs === null ? paceRemain : Math.min(minPaceRemainMs, paceRemain);
+        continue;
+      }
+      lastHeavyFlushAt.set(id, now);
+    }
     pendingWrites.delete(id);
     pendingWriteBytes.delete(id);
     syncHoldSince.delete(id);
@@ -200,6 +229,16 @@ function flushPendingWrites(includeHidden = false): void {
       () => flushPendingWrites(hasHiddenSyncHold),
       minRemainMs
     );
+  }
+  if (minPaceRemainMs !== null && heavyPaceTimerId === null) {
+    heavyPaceTimerId = window.setTimeout(() => {
+      heavyPaceTimerId = null;
+      if (writeFlushRafId === null) {
+        writeFlushRafId = window.requestAnimationFrame(() =>
+          flushPendingWrites(false)
+        );
+      }
+    }, minPaceRemainMs);
   }
   if (needsHiddenFlush && hiddenFlushTimerId === null) {
     hiddenFlushTimerId = window.setTimeout(
@@ -219,6 +258,12 @@ export function searchTerminal(
   if (!entry) return false;
   if (!query) {
     entry.search.clearDecorations();
+    if (entry.hasSearchSelection && !entry.sel.isPointerSelecting && entry.term.hasSelection()) {
+      entry.sel.retainedText = "";
+      entry.sel.lastRange = null;
+      entry.term.clearSelection();
+    }
+    entry.hasSearchSelection = false;
     return false;
   }
   try {
@@ -235,9 +280,14 @@ export function searchTerminal(
         activeMatchColorOverviewRuler: "#f59e0b",
       },
     };
-    return direction === "prev"
-      ? entry.search.findPrevious(query, searchOpts)
-      : entry.search.findNext(query, searchOpts);
+    const found =
+      direction === "prev"
+        ? entry.search.findPrevious(query, searchOpts)
+        : entry.search.findNext(query, searchOpts);
+    if (found) {
+      entry.hasSearchSelection = true;
+    }
+    return found;
   } catch {
     return false;
   }
@@ -245,7 +295,14 @@ export function searchTerminal(
 
 export function clearTerminalSearch(id: string): void {
   const entry = terminalRegistry.get(id);
-  entry?.search.clearDecorations();
+  if (!entry) return;
+  entry.search.clearDecorations();
+  if (entry.hasSearchSelection && !entry.sel.isPointerSelecting && entry.term.hasSelection()) {
+    entry.sel.retainedText = "";
+    entry.sel.lastRange = null;
+    entry.term.clearSelection();
+  }
+  entry.hasSearchSelection = false;
 }
 
 export function writeToRegisteredTerminal(id: string, data: string): void {
@@ -337,6 +394,7 @@ export async function restartTerminalPane(
   syncHoldSince.delete(id);
   syncTail.delete(id);
   syncActive.delete(id);
+  lastHeavyFlushAt.delete(id);
   const entry = terminalRegistry.get(id);
   if (!entry) return;
   clearRetainedSelection(entry.sel);
@@ -401,7 +459,9 @@ export function copyTerminalText(
 
 export function selectAllTerminal(id: string): void {
   const entry = terminalRegistry.get(id);
-  entry?.term.selectAll();
+  if (!entry) return;
+  entry.hasSearchSelection = false;
+  entry.term.selectAll();
 }
 
 export function clearTerminalViewport(id: string): void {
@@ -460,6 +520,9 @@ function areTerminalPanePropsEqual(
   return (
     prev.config === next.config ||
     (prev.config.preset === next.config.preset &&
+      prev.config.surface_style === next.config.surface_style &&
+      prev.config.opacity === next.config.opacity &&
+      prev.config.ambient_gradient === next.config.ambient_gradient &&
       prev.config.font_size === next.config.font_size &&
       prev.config.font_family === next.config.font_family &&
       prev.config.padding === next.config.padding &&
@@ -489,6 +552,7 @@ function bindGlobalFileDrop(): void {
     if (!formatted) return;
     const entry = terminalRegistry.get(activeDropPaneId);
     const bracketed = entry ? entry.term.modes.bracketedPasteMode : true;
+    lastHeavyFlushAt.delete(activeDropPaneId);
     void ptyWrite(
       activeDropPaneId,
       bracketed ? `\x1b[200~${formatted}\x1b[201~` : formatted
@@ -506,6 +570,7 @@ async function pasteImageBlob(paneId: string, blob: Blob): Promise<boolean> {
     const formatted = path.includes(" ") ? `"${path}"` : path;
     const entry = terminalRegistry.get(paneId);
     const bracketed = entry?.term.modes.bracketedPasteMode !== false;
+    lastHeavyFlushAt.delete(paneId);
     void ptyWrite(
       paneId,
       bracketed ? `\x1b[200~${formatted}\x1b[201~` : formatted
@@ -532,6 +597,7 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
     : false;
   const bracketed = entry ? entry.term.modes.bracketedPasteMode : true;
   if (isTauriRuntime()) {
+    lastHeavyFlushAt.delete(paneId);
     if (await ptyPaste(paneId, isTui, bracketed)) {
       return;
     }
@@ -561,6 +627,7 @@ async function pasteFromClipboard(paneId: string): Promise<void> {
       .replace(/[\r\n]+$/, "")
       .replace(/\r/g, "");
     if (!sanitized) return;
+    lastHeavyFlushAt.delete(paneId);
     void ptyWrite(
       paneId,
       bracketed ? `\x1b[200~${sanitized}\x1b[201~` : sanitized
@@ -609,8 +676,11 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     const host = hostRef.current;
     if (!host) return;
 
-    const presetTheme =
-      THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
+    const needsTransparency =
+      config.surface_style !== "solid" ||
+      config.opacity < 0.999 ||
+      config.ambient_gradient;
+    const presetTheme = resolveXtermTheme(config.preset);
     const initialFontFamily = resolveTerminalFontFamily(config.font_family);
     appliedTypoRef.current = {
       fontSize: config.font_size,
@@ -624,12 +694,12 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
 
     const term = new Terminal({
       allowProposedApi: true,
-      allowTransparency: true,
+      allowTransparency: needsTransparency,
       minimumContrastRatio: 4.5,
       smoothScrollDuration: prefersReducedMotion ? 0 : 110,
       scrollSensitivity: 1,
       fastScrollSensitivity: 4,
-      cursorBlink: true,
+      cursorBlink: !prefersReducedMotion,
       cursorStyle: config.cursor_style,
       cursorInactiveStyle: "none",
       fontSize: config.font_size,
@@ -661,10 +731,203 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     term.open(host);
 
     let canvasAddon: CanvasAddon | null = null;
+    let invalidateCanvasRowHashes: (() => void) | null = null;
     try {
       canvasAddon = new CanvasAddon();
       term.loadAddon(canvasAddon);
-      term.options.cursorBlink = false;
+      // Fast-path CanvasAddon's TextRenderLayer:
+      // 1) Row-level FNV-1a diffing skips unchanged rows during full-screen TUI redraws (Ink/agy/claude/codex).
+      // 2) Row-batched clipping + space skipping avoids 12,600+ per-cell ctx.save()/clip()/restore() calls in 1080p/4K fullscreen.
+      type PatchableTextLayer = {
+        _ctx?: CanvasRenderingContext2D;
+        _bufferService?: {
+          cols: number;
+          rows: number;
+          buffer: {
+            ydisp: number;
+            lines: { get: (row: number) => RawBufferLineLike | undefined };
+          };
+        };
+        _decorationService?: {
+          hasAnyDecoration?: () => boolean;
+          decorations?: Iterable<unknown>;
+        };
+        _clipRow?: (y: number) => void;
+        _forEachCell?: (
+          firstRow: number,
+          lastRow: number,
+          cb: (
+            cell: {
+              getCode: () => number;
+              getChars: () => string;
+              isUnderline: () => number;
+              isStrikethrough: () => number;
+              isOverline: () => number;
+            },
+            x: number,
+            y: number
+          ) => void
+        ) => void;
+        _drawChars?: (cell: unknown, x: number, y: number) => void;
+        _drawForeground?: (firstRow: number, lastRow: number) => void;
+        handleGridChanged?: (firstRow: number, lastRow: number) => void;
+        handleSelectionChanged?: (
+          start: [number, number] | undefined,
+          end: [number, number] | undefined,
+          columnSelectMode?: boolean
+        ) => void;
+        resize?: (dim: unknown) => void;
+        reset?: () => void;
+        clearTextureAtlas?: () => void;
+        _setTransparency?: (alpha: boolean) => void;
+      };
+      const textLayer = (
+        canvasAddon as unknown as {
+          _renderer?: { _renderLayers?: PatchableTextLayer[] };
+        }
+      )._renderer?._renderLayers?.[0];
+      if (
+        textLayer &&
+        typeof textLayer.handleGridChanged === "function" &&
+        typeof textLayer._drawForeground === "function" &&
+        typeof textLayer._forEachCell === "function" &&
+        typeof textLayer._drawChars === "function" &&
+        typeof textLayer._clipRow === "function"
+      ) {
+        let rowHashes = new Int32Array(Math.max(2, term.rows));
+        let prevHadDecorations = false;
+        const viewportLines: Array<RawBufferLineLike | undefined> = [];
+        const invalidateRowHashes = () => {
+          const rows = textLayer._bufferService?.rows ?? term.rows;
+          if (rowHashes.length !== rows) {
+            rowHashes = new Int32Array(Math.max(2, rows));
+          } else {
+            rowHashes.fill(0);
+          }
+        };
+        invalidateCanvasRowHashes = invalidateRowHashes;
+
+        const origResize = textLayer.resize?.bind(textLayer);
+        if (origResize) {
+          textLayer.resize = (dim: unknown) => {
+            invalidateRowHashes();
+            origResize(dim);
+            invalidateRowHashes();
+          };
+        }
+        const origReset = textLayer.reset?.bind(textLayer);
+        if (origReset) {
+          textLayer.reset = () => {
+            invalidateRowHashes();
+            origReset();
+          };
+        }
+        const origClearAtlas = textLayer.clearTextureAtlas?.bind(textLayer);
+        if (origClearAtlas) {
+          textLayer.clearTextureAtlas = () => {
+            invalidateRowHashes();
+            origClearAtlas();
+          };
+        }
+        const origSetTrans = textLayer._setTransparency?.bind(textLayer);
+        if (origSetTrans) {
+          textLayer._setTransparency = (alpha: boolean) => {
+            invalidateRowHashes();
+            origSetTrans(alpha);
+          };
+        }
+        const origHandleSel = textLayer.handleSelectionChanged?.bind(textLayer);
+        if (origHandleSel) {
+          textLayer.handleSelectionChanged = (
+            start: [number, number] | undefined,
+            end: [number, number] | undefined,
+            columnSelectMode = false
+          ) => {
+            invalidateRowHashes();
+            origHandleSel(start, end, columnSelectMode);
+          };
+        }
+
+        const origClipRow = textLayer._clipRow.bind(textLayer);
+        let inRowBatch = false;
+        textLayer._clipRow = (y: number) => {
+          if (!inRowBatch) {
+            origClipRow(y);
+          }
+        };
+
+        textLayer._drawForeground = function (firstRow: number, lastRow: number) {
+          const ctx = this._ctx;
+          if (!ctx || !this._forEachCell || !this._drawChars) return;
+          let clippedY = -1;
+          inRowBatch = true;
+          try {
+            this._forEachCell(firstRow, lastRow, (cell, x, y) => {
+              const code = cell.getCode();
+              if (
+                (code === 0 || code === 32) &&
+                (!cell.getChars || cell.getChars().length <= 1) &&
+                !cell.isUnderline() &&
+                !cell.isStrikethrough() &&
+                !cell.isOverline()
+              ) {
+                return;
+              }
+              if (y !== clippedY) {
+                if (clippedY !== -1) ctx.restore();
+                ctx.save();
+                origClipRow(y);
+                clippedY = y;
+              }
+              this._drawChars!(cell, x, y);
+            });
+          } finally {
+            if (clippedY !== -1) ctx.restore();
+            inRowBatch = false;
+          }
+        };
+
+        const origHandleGridChanged = textLayer.handleGridChanged.bind(textLayer);
+        textLayer.handleGridChanged = (firstRow: number, lastRow: number) => {
+          const bs = textLayer._bufferService;
+          // Bypass diffing when search/mark decorations are present so highlights always repaint
+          const decs = textLayer._decorationService?.decorations;
+          let hasDecorations = false;
+          if (decs) {
+            for (const _ of decs) {
+              hasDecorations = true;
+              break;
+            }
+          }
+          if (!bs || hasDecorations || prevHadDecorations || firstRow > lastRow) {
+            prevHadDecorations = hasDecorations;
+            invalidateRowHashes();
+            origHandleGridChanged(firstRow, lastRow);
+            return;
+          }
+          prevHadDecorations = false;
+          if (rowHashes.length !== bs.rows) {
+            rowHashes = new Int32Array(Math.max(2, bs.rows));
+          }
+          viewportLines.length = bs.rows;
+          const ydisp = bs.buffer.ydisp;
+          const start = Math.max(0, firstRow);
+          const end = Math.min(bs.rows - 1, lastRow);
+          for (let y = start; y <= end; y += 1) {
+            viewportLines[y] = bs.buffer.lines.get(ydisp + y);
+          }
+          const dirtySpans = diffRowRangeByHash(
+            viewportLines,
+            bs.cols,
+            start,
+            end,
+            rowHashes
+          );
+          for (let i = 0; i < dirtySpans.length; i += 1) {
+            origHandleGridChanged(dirtySpans[i][0], dirtySpans[i][1]);
+          }
+        };
+      }
     } catch {
       canvasAddon?.dispose();
       canvasAddon = null;
@@ -679,6 +942,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       sel,
       title: "",
       launchedAiCli: false,
+      hasSearchSelection: false,
     };
     terminalRegistry.set(paneId, entry);
 
@@ -709,6 +973,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     };
 
     const selDisposable = term.onSelectionChange(() => {
+      invalidateCanvasRowHashes?.();
       if (restoringSelection) return;
       const live = term.getSelection();
       if (live) {
@@ -871,6 +1136,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
           term.modes.mouseTrackingMode === "none" ||
           (tuiMouseSelectionRef.current ? !origShift : origShift);
         if (willSelect) {
+          entry.hasSearchSelection = false;
           sel.isPointerSelecting = true;
           sel.hasDragged = false;
           sel.downClientX = e.clientX;
@@ -1291,12 +1557,14 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         data.startsWith("\x1b[M") ||
         data.startsWith("\x1b]") ||
         data.startsWith("\x1bP");
-      if (
-        !isAutoReply &&
-        term.buffer.active.type === "normal" &&
-        term.buffer.active.viewportY < term.buffer.active.baseY
-      ) {
-        term.scrollToBottom();
+      if (!isAutoReply) {
+        lastHeavyFlushAt.delete(paneId);
+        if (
+          term.buffer.active.type === "normal" &&
+          term.buffer.active.viewportY < term.buffer.active.baseY
+        ) {
+          term.scrollToBottom();
+        }
       }
       void ptyWrite(paneId, data);
 
@@ -1376,6 +1644,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       syncHoldSince.delete(paneId);
       syncTail.delete(paneId);
       syncActive.delete(paneId);
+      lastHeavyFlushAt.delete(paneId);
       terminalRegistry.delete(paneId);
       if (activeDropPaneId === paneId) {
         activeDropPaneId = null;
@@ -1388,6 +1657,10 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         if (syncFallbackTimerId !== null) {
           window.clearTimeout(syncFallbackTimerId);
           syncFallbackTimerId = null;
+        }
+        if (heavyPaceTimerId !== null) {
+          window.clearTimeout(heavyPaceTimerId);
+          heavyPaceTimerId = null;
         }
         if (hiddenFlushTimerId !== null) {
           window.clearTimeout(hiddenFlushTimerId);
@@ -1419,8 +1692,15 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       flushPendingWrites(false);
     }
 
-    const presetTheme =
-      THEME_PRESETS[config.preset]?.xterm ?? THEME_PRESETS.obsidian_glass.xterm;
+    const needsTransparency =
+      config.surface_style !== "solid" ||
+      config.opacity < 0.999 ||
+      config.ambient_gradient;
+    const presetTheme = resolveXtermTheme(config.preset);
+    if (entry.term.options.allowTransparency !== needsTransparency) {
+      entry.term.options.allowTransparency = needsTransparency;
+    }
+    entry.term.options.minimumContrastRatio = 4.5;
     entry.term.options.theme = presetTheme;
     entry.term.options.cursorStyle = config.cursor_style;
 
@@ -1548,6 +1828,9 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   }, [
     paneId,
     config.preset,
+    config.surface_style,
+    config.opacity,
+    config.ambient_gradient,
     config.font_size,
     config.font_family,
     config.cursor_style,

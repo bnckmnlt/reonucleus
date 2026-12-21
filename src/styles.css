@@ -1419,8 +1419,12 @@ button svg {
 }
 
 .modal-backdrop.overlay-top-backdrop {
+  inset: calc(var(--topbar-height) + var(--border-hairline)) 0 0 0;
   align-items: flex-start;
-  padding-block-start: 10dvh;
+  padding-block-start: max(
+    var(--space-3),
+    calc(10dvh - var(--topbar-height) - var(--border-hairline))
+  );
 }
 
 .settings-modal {
@@ -3797,7 +3801,7 @@ label.setting-row-title {
   }
 }
 
-/* VS Code-style Smooth Animated Cursor */
+/* VS Code-style Smooth Animated Cursor (DOM fallback only; Canvas/WebGL use single-cell CursorRenderLayer blink) */
 @keyframes cursorSmoothPulse {
   0%,
   100% {
@@ -3808,14 +3812,9 @@ label.setting-row-title {
   }
 }
 
-.xterm .xterm-cursor,
-.xterm.focus .xterm-cursor-layer {
+.xterm .xterm-cursor {
   transition: opacity 120ms ease;
   animation: cursorSmoothPulse 1.15s ease-in-out infinite;
-}
-
-.xterm.focus .xterm-cursor-layer {
-  will-change: opacity;
 }
 
 .app-shell {
@@ -3828,8 +3827,7 @@ label.setting-row-title {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .xterm .xterm-cursor,
-  .xterm.focus .xterm-cursor-layer {
+  .xterm .xterm-cursor {
     animation: none !important;
     transition: none !important;
     will-change: auto;

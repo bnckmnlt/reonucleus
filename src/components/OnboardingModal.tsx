@@ -545,6 +545,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                             <label className="tool-checkbox-label">
                               <input
                                 type="checkbox"
+                                aria-label={`Install ${tool.name}`}
                                 checked={checked}
                                 onChange={(e) =>
                                   setSelected((prev) => ({

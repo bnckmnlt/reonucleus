@@ -61,6 +61,14 @@ export function resolveTerminalFontFamily(id: string): string {
   );
 }
 
+export function resolveXtermTheme(presetId: ThemePresetId): ITheme {
+  const meta = THEME_PRESETS[presetId] ?? THEME_PRESETS.obsidian_glass;
+  return {
+    ...meta.xterm,
+    background: meta.swatches[0],
+  };
+}
+
 export const DEFAULT_CONFIG: AppConfig = {
   surface_style: "glass",
   opacity: 0.86,

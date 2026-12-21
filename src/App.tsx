@@ -46,6 +46,7 @@ import {
   parseSavedSessions,
   removeLeaf,
   renderTuiBlockBar,
+  sanitizeSessionLabel,
   splitLeaf,
 } from "./treeUtils";
 
@@ -278,6 +279,19 @@ export const App: React.FC = () => {
   ]);
 
   useEffect(() => {
+    const container = tabsContainerRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(".tab-pill.is-active");
+    activeEl?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    measureTabIndicator();
+  }, [
+    activeSession.id,
+    activeTab.id,
+    activeSession.tabs.length,
+    measureTabIndicator,
+  ]);
+
+  useEffect(() => {
     if (!editingTabId) return;
     renameInputRef.current?.focus();
     renameInputRef.current?.select();
@@ -295,7 +309,7 @@ export const App: React.FC = () => {
       if (renameFinishedRef.current) return;
       renameFinishedRef.current = true;
       editingTabIdRef.current = null;
-      const trimmed = editingTabDraft.trim();
+      const trimmed = sanitizeSessionLabel(editingTabDraft, 48);
       setEditingTabId(null);
       if (save && trimmed) {
         setSessions((prev) =>
@@ -547,7 +561,7 @@ export const App: React.FC = () => {
 
   const handleRenameSession = useCallback(
     (sessionId: string, newName: string) => {
-      const trimmed = newName.trim();
+      const trimmed = sanitizeSessionLabel(newName, 64);
       if (!trimmed) return;
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, name: trimmed } : s))
@@ -2106,6 +2120,12 @@ export const App: React.FC = () => {
                         title={`${tab.title} · Double-click to rename`}
                         onClick={(e) => {
                           if (e.detail >= 2) return;
+                          if (
+                            activeModal !== "none" &&
+                            activeModal !== "settings"
+                          ) {
+                            setActiveModal("none");
+                          }
                           setFloatingFocused(false);
                           setSessions((prev) =>
                             prev.map((sess) =>
@@ -2609,6 +2629,9 @@ export const App: React.FC = () => {
               : keyMode === "tab"
                 ? "Tab chord mode active"
                 : ""}
+        </div>
+        <div className="sr-only" role="status" aria-live="polite">
+          {searchOpen && searchNotFound && searchQuery ? "No matches found" : ""}
         </div>
         {keyMode !== "normal" && (
           <div className="keymode-pill">

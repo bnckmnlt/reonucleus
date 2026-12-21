@@ -60,23 +60,68 @@ function bumpIdSeqFromId(id: string): void {
   }
 }
 
-function isValidSplitNode(node: unknown): node is SplitNode {
-  if (!node || typeof node !== "object") return false;
+export const MAX_RESTORED_PANES = 48;
+
+const VALID_ID_RE = /^[\x21-\x7e]{1,128}$/;
+
+export function sanitizeSessionLabel(raw: string, maxLen = 64): string {
+  const cleaned = raw
+    .replace(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g, "")
+    .replace(/[\x00-\x1f\x7f-\x9f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return Array.from(cleaned).slice(0, maxLen).join("").trim();
+}
+
+function normalizeSplitNode(
+  node: unknown,
+  seenNodeIds: Set<string>,
+  depth = 0
+): SplitNode | null {
+  if (depth > 16 || !node || typeof node !== "object") return null;
   const candidate = node as Record<string, unknown>;
   if (candidate.type === "leaf") {
-    return typeof candidate.paneId === "string" && candidate.paneId.length > 0;
+    if (
+      typeof candidate.paneId !== "string" ||
+      !VALID_ID_RE.test(candidate.paneId) ||
+      seenNodeIds.has(candidate.paneId)
+    ) {
+      return null;
+    }
+    seenNodeIds.add(candidate.paneId);
+    return { type: "leaf", paneId: candidate.paneId };
   }
   if (candidate.type === "split") {
-    return (
-      typeof candidate.id === "string" &&
-      candidate.id.length > 0 &&
-      (candidate.direction === "horizontal" ||
-        candidate.direction === "vertical") &&
-      isValidSplitNode(candidate.first) &&
-      isValidSplitNode(candidate.second)
-    );
+    if (
+      typeof candidate.id !== "string" ||
+      !VALID_ID_RE.test(candidate.id) ||
+      seenNodeIds.has(candidate.id) ||
+      (candidate.direction !== "horizontal" &&
+        candidate.direction !== "vertical")
+    ) {
+      return null;
+    }
+    seenNodeIds.add(candidate.id);
+    const first = normalizeSplitNode(candidate.first, seenNodeIds, depth + 1);
+    if (!first) return null;
+    const second = normalizeSplitNode(candidate.second, seenNodeIds, depth + 1);
+    if (!second) return null;
+    const rawRatio = candidate.ratio;
+    const ratio =
+      typeof rawRatio === "number" && Number.isFinite(rawRatio)
+        ? Math.min(0.9, Math.max(0.1, rawRatio))
+        : undefined;
+    return {
+      type: "split",
+      id: candidate.id,
+      direction: candidate.direction,
+      ...(ratio !== undefined ? { ratio } : {}),
+      first,
+      second,
+    };
   }
-  return false;
+  return null;
 }
 
 function bumpIdSeqFromNode(node: SplitNode): void {
@@ -139,49 +184,77 @@ export function parseSavedSessions(
     }
 
     const validSessions: TerminalSession[] = [];
+    const seenSessionIds = new Set<string>();
+    const seenTabIds = new Set<string>();
+    const seenNodeIds = new Set<string>();
+    let restoredPanes = 0;
     for (const item of parsed.sessions) {
       if (!item || typeof item !== "object") return null;
       const s = item as Partial<TerminalSession>;
       if (
         typeof s.id !== "string" ||
-        !s.id ||
+        !VALID_ID_RE.test(s.id) ||
+        seenSessionIds.has(s.id) ||
         typeof s.name !== "string" ||
-        !s.name.trim() ||
         !Array.isArray(s.tabs) ||
         s.tabs.length === 0
       ) {
         return null;
       }
+      const cleanSessionName = sanitizeSessionLabel(s.name, 64);
+      if (!cleanSessionName) {
+        return null;
+      }
 
       const validTabs: TerminalTab[] = [];
+      let cappedByPaneLimit = false;
       for (const tabItem of s.tabs) {
         if (!tabItem || typeof tabItem !== "object") continue;
         const t = tabItem as Partial<TerminalTab>;
         if (
           typeof t.id !== "string" ||
-          !t.id ||
-          typeof t.title !== "string" ||
-          !isValidSplitNode(t.root)
+          !VALID_ID_RE.test(t.id) ||
+          seenTabIds.has(t.id) ||
+          typeof t.title !== "string"
         ) {
           continue;
         }
-        const leafIds = collectLeafIds(t.root);
+        const cleanTabTitle = sanitizeSessionLabel(t.title, 48);
+        if (!cleanTabTitle) continue;
+        const candidateNodes = new Set(seenNodeIds);
+        const normalizedRoot = normalizeSplitNode(t.root, candidateNodes);
+        if (!normalizedRoot) continue;
+        const leafIds = collectLeafIds(normalizedRoot);
         if (leafIds.length === 0) continue;
+        if (restoredPanes + leafIds.length > MAX_RESTORED_PANES) {
+          cappedByPaneLimit = true;
+          continue;
+        }
+        for (const nid of candidateNodes) seenNodeIds.add(nid);
+        seenTabIds.add(t.id);
+        restoredPanes += leafIds.length;
         const activePaneId =
           typeof t.activePaneId === "string" && leafIds.includes(t.activePaneId)
             ? t.activePaneId
             : leafIds[0];
         bumpIdSeqFromId(t.id);
-        bumpIdSeqFromNode(t.root);
+        bumpIdSeqFromNode(normalizedRoot);
         validTabs.push({
           id: t.id,
-          title: t.title,
-          root: t.root,
+          title: cleanTabTitle,
+          root: normalizedRoot,
           activePaneId,
         });
       }
 
-      if (validTabs.length === 0) return null;
+      if (validTabs.length === 0) {
+        if (cappedByPaneLimit && validSessions.length > 0) {
+          break;
+        }
+        return null;
+      }
+
+      seenSessionIds.add(s.id);
 
       bumpIdSeqFromId(s.id);
       const activeTabId =
@@ -216,7 +289,7 @@ export function parseSavedSessions(
 
       validSessions.push({
         id: s.id,
-        name: s.name.trim(),
+        name: cleanSessionName,
         tabs: validTabs,
         activeTabId,
         floatingPaneId: null,
@@ -299,7 +372,7 @@ export function createSession(name: string): TerminalSession {
   const firstTab = createTab(1);
   return {
     id: nextId("session"),
-    name,
+    name: sanitizeSessionLabel(name, 64) || "main",
     tabs: [firstTab],
     activeTabId: firstTab.id,
     floatingPaneId: null,
@@ -443,6 +516,95 @@ export function computeRefreshTimings(rawHz: number): RefreshTimings {
   // Hold open DEC Mode 2026 frames for ~2 native display frames (12ms..34ms).
   const syncMaxHoldMs = Math.round(Math.max(12, Math.min(34, frameMs * 2)));
   return { hz, frameMs, syncMaxHoldMs };
+}
+
+export interface RawBufferLineLike {
+  _data?: Uint32Array;
+  _combined?: Record<number, string>;
+  _extendedAttrs?: Record<number, { ext?: number; urlId?: number } | undefined>;
+}
+
+/**
+ * Fast 32-bit FNV-1a-style row fingerprint over xterm's typed `BufferLine._data`
+ * (`3 * cols` uint32 words) plus any multi-codepoint grapheme or extended underline entries.
+ * Returns a non-zero signed 32-bit integer (`0` is reserved for "uninitialized").
+ */
+export function hashBufferRowData(
+  line: RawBufferLineLike | null | undefined,
+  cols: number
+): number {
+  const data = line?._data;
+  if (!data) return 0;
+  const limit = Math.min(data.length, cols * 3);
+  let h = -2128831035; // 0x811c9dc5 signed 32-bit
+  for (let i = 0; i < limit; i += 1) {
+    h = Math.imul(h ^ data[i], 16777619);
+  }
+  const combined = line._combined;
+  if (combined) {
+    for (const k in combined) {
+      if (Object.prototype.hasOwnProperty.call(combined, k)) {
+        const col = Number(k);
+        if (col >= 0 && col < cols) {
+          h = Math.imul(h ^ (col + 17), 16777619);
+          const s = combined[col];
+          for (let j = 0; j < s.length; j += 1) {
+            h = Math.imul(h ^ s.charCodeAt(j), 16777619);
+          }
+        }
+      }
+    }
+  }
+  const extAttrs = line._extendedAttrs;
+  if (extAttrs) {
+    for (const k in extAttrs) {
+      if (Object.prototype.hasOwnProperty.call(extAttrs, k)) {
+        const col = Number(k);
+        const entry = extAttrs[col];
+        const extVal = entry?.ext ?? 0;
+        const urlVal = entry?.urlId ?? 0;
+        if (col >= 0 && col < cols && (extVal || urlVal)) {
+          h = Math.imul(h ^ ((col << 16) ^ extVal), 16777619);
+          if (urlVal) {
+            h = Math.imul(h ^ ((col << 8) ^ urlVal), 16777619);
+          }
+        }
+      }
+    }
+  }
+  return h | 1;
+}
+
+/**
+ * Compares rows in `[firstRow, lastRow]` against `prevHashes` (updating `prevHashes` in place)
+ * and returns minimal contiguous `[startRow, endRow]` spans of rows whose content actually changed.
+ */
+export function diffRowRangeByHash(
+  viewportLines: ReadonlyArray<RawBufferLineLike | null | undefined>,
+  cols: number,
+  firstRow: number,
+  lastRow: number,
+  prevHashes: Int32Array
+): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const end = Math.min(lastRow, prevHashes.length - 1, viewportLines.length - 1);
+  let runStart = -1;
+  for (let y = Math.max(0, firstRow); y <= end; y += 1) {
+    const nextHash = hashBufferRowData(viewportLines[y], cols);
+    if (nextHash === 0 || nextHash !== prevHashes[y]) {
+      prevHashes[y] = nextHash;
+      if (runStart === -1) {
+        runStart = y;
+      }
+    } else if (runStart !== -1) {
+      spans.push([runStart, y - 1]);
+      runStart = -1;
+    }
+  }
+  if (runStart !== -1) {
+    spans.push([runStart, end]);
+  }
+  return spans;
 }
 
 export function accumulateWheelLines(
