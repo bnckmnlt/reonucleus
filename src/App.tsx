@@ -27,27 +27,38 @@ import {
   Settings,
   Sparkles,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
 import { AiCommandBar } from "./components/AiCommandBar";
 import { QuickOverlay } from "./components/QuickOverlay";
+import {
+  TabIdentityPopover,
+  renderTabIconGlyph,
+} from "./components/TabIdentityPopover";
 import { TerminalContextMenu } from "./components/TerminalContextMenu";
 import {
   FLOATING_PIN_OPTIONS,
   clampFloatingSize,
   collectLeafIds,
   computeAccentContrast,
+  computeDockZone,
+  computeTabReorderIndex,
   createSession,
   createTab,
+  dockSubtreeAtPane,
   formatBytesCompact,
+  formatTabCwdPrefix,
   getDefaultFloatingSize,
+  moveLeafToZone,
   nextId,
   parseSavedSessions,
   removeLeaf,
   renderTuiBlockBar,
+  reorderTabs,
+  resolveTabDisplayIdentity,
   sanitizeSessionLabel,
   splitLeaf,
+  swapLeavesInTree,
 } from "./treeUtils";
 
 const SettingsModal = React.lazy(() =>
@@ -102,7 +113,7 @@ import {
   loadZoxideDirs,
   onAppUpdateProgress,
   onToolInstallProgress,
-  ptyGetCwds,
+  ptyGetPaneMeta,
   ptyJumpDir,
   ptyKill,
   ptyWrite,
@@ -117,14 +128,96 @@ import type {
   AiMode,
   AppConfig,
   AppUpdateState,
+  DockZone,
   FloatingPinPosition,
   SettingsSection,
   SplitDirection,
   SplitNode,
+  TabIconId,
   TerminalSession,
   TerminalTab,
   ToolInstallProgressPayload,
 } from "./types";
+
+interface PaneSlotRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+type DockHoverTarget =
+  | {
+      kind: "pane";
+      targetTabId: string;
+      targetPaneId: string;
+      zone: DockZone;
+      rect: PaneSlotRect;
+    }
+  | { kind: "tab-bar"; insertIndex: number; indicatorLeft: number }
+  | { kind: "float-btn" }
+  | null;
+
+interface DragLayoutCache {
+  topbarBottom: number;
+  floatRect: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+  } | null;
+  tabsLeft: number;
+  pills: Array<{
+    left: number;
+    width: number;
+    offsetLeft: number;
+    offsetWidth: number;
+  }>;
+  layerRect: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } | null;
+  slots: Array<{
+    paneId: string;
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+    relLeft: number;
+    relTop: number;
+    relWidth: number;
+    relHeight: number;
+  }>;
+}
+
+type ActiveDragState =
+  | {
+      kind: "tab";
+      sessionId: string;
+      tabId: string;
+      label: string;
+      icon: Exclude<TabIconId, "auto">;
+      previewTabId: string;
+      inStage: boolean;
+      hover: DockHoverTarget;
+    }
+  | {
+      kind: "pane";
+      sessionId: string;
+      sourceTabId: string;
+      paneId: string;
+      label: string;
+      icon: Exclude<TabIconId, "auto">;
+      originStreakX: number;
+      originStreakPct: number;
+      hover: DockHoverTarget;
+    };
 
 export const App: React.FC = () => {
   const initialSession = useMemo(() => createSession("main"), []);
@@ -172,6 +265,24 @@ export const App: React.FC = () => {
   const [searchNotFound, setSearchNotFound] = useState(false);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTabDraft, setEditingTabDraft] = useState("");
+  const [tabPopover, setTabPopover] = useState<{
+    tabId: string;
+    x: number;
+    y: number;
+    triggerEl?: HTMLElement | null;
+  } | null>(null);
+  const [paneFgProcesses, setPaneFgProcesses] = useState<
+    Record<string, string | null>
+  >({});
+  const [paneOscTitles, setPaneOscTitles] = useState<Record<string, string>>(
+    {}
+  );
+  const [paneActiveCommands, setPaneActiveCommands] = useState<
+    Record<string, string>
+  >({});
+  const [slotRects, setSlotRects] = useState<Record<string, PaneSlotRect>>({});
+  const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
+  const [dragAnnouncement, setDragAnnouncement] = useState("");
   const [tabIndicator, setTabIndicator] = useState<{
     left: number;
     width: number;
@@ -190,7 +301,25 @@ export const App: React.FC = () => {
   const sessionsSaveTimerRef = useRef<number | null>(null);
   const lastSavedSessionsJsonRef = useRef<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const topbarRef = useRef<HTMLElement | null>(null);
   const tabsContainerRef = useRef<HTMLDivElement | null>(null);
+  const floatBtnRef = useRef<HTMLButtonElement | null>(null);
+  const activeSessionLayerRef = useRef<HTMLDivElement | null>(null);
+  const activeGridRef = useRef<HTMLDivElement | null>(null);
+  const activeFloatingBodyRef = useRef<HTMLDivElement | null>(null);
+  const dragGhostRef = useRef<HTMLDivElement | null>(null);
+  const dragLayoutCacheRef = useRef<DragLayoutCache | null>(null);
+  const dragStateRef = useRef<ActiveDragState | null>(null);
+  dragStateRef.current = activeDrag;
+  const dragAnnounceFlipRef = useRef(false);
+  const announceDrag = useCallback((message: string) => {
+    dragAnnounceFlipRef.current = !dragAnnounceFlipRef.current;
+    setDragAnnouncement(
+      dragAnnounceFlipRef.current ? `${message}\u00A0` : message
+    );
+  }, []);
+  const suppressNextTabClickRef = useRef(false);
+  const quickMetaTimerRef = useRef<number | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameFinishedRef = useRef(false);
   const editingTabIdRef = useRef<string | null>(null);
@@ -202,6 +331,12 @@ export const App: React.FC = () => {
   activeModalRef.current = activeModal;
   const activeSessionIdRef = useRef<string>(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
+  const tabIndicatorRef = useRef(tabIndicator);
+  tabIndicatorRef.current = tabIndicator;
+  const slotRectsRef = useRef(slotRects);
+  slotRectsRef.current = slotRects;
   const homeDirRef = useRef<string | null>(null);
   homeDirRef.current = homeDir;
   const overlayCacheRef = useRef({
@@ -216,6 +351,156 @@ export const App: React.FC = () => {
   const activeTab =
     activeSession.tabs.find((t) => t.id === activeSession.activeTabId) ??
     activeSession.tabs[0];
+
+  // When dragging a tab onto the stage, display the preview target tab underneath if dragging the currently active tab
+  const displayedTab =
+    activeDrag?.kind === "tab" &&
+    activeDrag.sessionId === activeSession.id &&
+    activeDrag.inStage
+      ? activeSession.tabs.find((t) => t.id === activeDrag.previewTabId) ??
+        activeTab
+      : activeTab;
+
+  const displayedTabIdentities = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        label: string;
+        icon: Exclude<TabIconId, "auto">;
+        detectedLabel: string | null;
+        cwdPrefix: string;
+        fullCwd: string;
+      }
+    >();
+    activeSession.tabs.forEach((tab, idx) => {
+      const paneId = tab.activePaneId;
+      const fgProcess = paneFgProcesses[paneId] ?? null;
+      const oscTitle = paneOscTitles[paneId] ?? null;
+      const activeCommand = paneActiveCommands[paneId] ?? null;
+      const resolved = resolveTabDisplayIdentity({
+        tab,
+        fallbackIndex: idx + 1,
+        fgProcess,
+        oscTitle,
+        activeCommand,
+      });
+      const rawCwd = activeSession.paneCwds?.[paneId] ?? homeDir ?? "";
+      map.set(tab.id, {
+        label: resolved.label,
+        icon: resolved.icon,
+        detectedLabel: resolved.detected?.label ?? null,
+        cwdPrefix: formatTabCwdPrefix(rawCwd, homeDir),
+        fullCwd: rawCwd,
+      });
+    });
+    return map;
+  }, [
+    activeSession.tabs,
+    activeSession.paneCwds,
+    paneFgProcesses,
+    paneOscTitles,
+    paneActiveCommands,
+    homeDir,
+  ]);
+  const displayedTabIdentitiesRef = useRef(displayedTabIdentities);
+  displayedTabIdentitiesRef.current = displayedTabIdentities;
+
+  const measureSlotRects = useCallback(() => {
+    const layer = activeSessionLayerRef.current;
+    const grid = activeGridRef.current;
+    if (!layer || !grid) return;
+    const layerRect = layer.getBoundingClientRect();
+    if (layerRect.width <= 0 || layerRect.height <= 0) return;
+    const layerW = Math.round(layerRect.width);
+    const layerH = Math.round(layerRect.height);
+    const slots = grid.querySelectorAll<HTMLElement>("[data-slot-pane-id]");
+    const next: Record<string, PaneSlotRect> = {};
+    slots.forEach((el) => {
+      const id = el.dataset.slotPaneId;
+      if (!id) return;
+      const r = el.getBoundingClientRect();
+      const left = Math.max(0, Math.round(r.left - layerRect.left));
+      const top = Math.max(0, Math.round(r.top - layerRect.top));
+      const right = Math.min(layerW, Math.round(r.right - layerRect.left));
+      const bottom = Math.min(layerH, Math.round(r.bottom - layerRect.top));
+      next[id] = {
+        left,
+        top,
+        width: Math.max(0, right - left),
+        height: Math.max(0, bottom - top),
+      };
+    });
+    const floatBody = activeFloatingBodyRef.current;
+    const floatWin = floatingPaneRef.current;
+    const floatId = floatBody?.dataset.floatingSlotId;
+    if (floatBody && floatWin && floatId) {
+      const bodyW = floatBody.offsetWidth;
+      const bodyH = floatBody.offsetHeight;
+      if (bodyW > 0 && bodyH > 0) {
+        const isCentered = floatWin.dataset.pin === "center";
+        const winLeft = isCentered
+          ? floatWin.offsetLeft - floatWin.offsetWidth / 2
+          : floatWin.offsetLeft;
+        const winTop = isCentered
+          ? floatWin.offsetTop - floatWin.offsetHeight / 2
+          : floatWin.offsetTop;
+        next[floatId] = {
+          left: Math.round(
+            winLeft + floatWin.clientLeft + floatBody.offsetLeft
+          ),
+          top: Math.round(winTop + floatWin.clientTop + floatBody.offsetTop),
+          width: Math.max(0, Math.round(bodyW)),
+          height: Math.max(0, Math.round(bodyH)),
+        };
+      }
+    }
+    const prev = slotRectsRef.current;
+    const prevKeys = Object.keys(prev);
+    const nextKeys = Object.keys(next);
+    if (prevKeys.length === nextKeys.length) {
+      let same = true;
+      for (const k of nextKeys) {
+        const a = prev[k];
+        const b = next[k];
+        if (
+          !a ||
+          a.left !== b.left ||
+          a.top !== b.top ||
+          a.width !== b.width ||
+          a.height !== b.height
+        ) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    slotRectsRef.current = next;
+    setSlotRects(next);
+  }, []);
+
+  useLayoutEffect(() => {
+    measureSlotRects();
+    const grid = activeGridRef.current;
+    const layer = activeSessionLayerRef.current;
+    if (!grid || !layer || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureSlotRects);
+    ro.observe(layer);
+    ro.observe(grid);
+    if (activeFloatingBodyRef.current) {
+      ro.observe(activeFloatingBodyRef.current);
+    }
+    return () => ro.disconnect();
+  }, [
+    measureSlotRects,
+    activeSession.id,
+    displayedTab.id,
+    displayedTab.root,
+    activeSession.floatingPaneId,
+    activeSession.floatingVisible,
+    activeSession.floatingPin,
+    activeSession.floatingSize,
+  ]);
 
   const targetPaneId =
     activeSession.floatingPaneId &&
@@ -249,16 +534,21 @@ export const App: React.FC = () => {
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>(".tab-pill.is-active");
     if (!activeEl) {
-      setTabIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      if (!tabIndicatorRef.current.ready) return;
+      const nextState = { ...tabIndicatorRef.current, ready: false };
+      tabIndicatorRef.current = nextState;
+      setTabIndicator(nextState);
       return;
     }
     const nextLeft = activeEl.offsetLeft;
     const nextWidth = activeEl.offsetWidth;
-    setTabIndicator((prev) =>
-      prev.ready && prev.left === nextLeft && prev.width === nextWidth
-        ? prev
-        : { left: nextLeft, width: nextWidth, ready: true }
-    );
+    const cur = tabIndicatorRef.current;
+    if (cur.ready && cur.left === nextLeft && cur.width === nextWidth) {
+      return;
+    }
+    const nextState = { left: nextLeft, width: nextWidth, ready: true };
+    tabIndicatorRef.current = nextState;
+    setTabIndicator(nextState);
   }, []);
 
   useLayoutEffect(() => {
@@ -275,6 +565,7 @@ export const App: React.FC = () => {
     activeSession.id,
     activeTab.id,
     activeSession.tabs,
+    displayedTabIdentities,
     editingTabId,
   ]);
 
@@ -297,12 +588,17 @@ export const App: React.FC = () => {
     renameInputRef.current?.select();
   }, [editingTabId]);
 
-  const startTabRename = useCallback((tab: TerminalTab) => {
-    renameFinishedRef.current = false;
-    editingTabIdRef.current = tab.id;
-    setEditingTabId(tab.id);
-    setEditingTabDraft(tab.title);
-  }, []);
+  const startTabRename = useCallback(
+    (tab: TerminalTab) => {
+      renameFinishedRef.current = false;
+      editingTabIdRef.current = tab.id;
+      setTabPopover(null);
+      setEditingTabId(tab.id);
+      const identity = displayedTabIdentitiesRef.current.get(tab.id);
+      setEditingTabDraft(tab.customTitle ? tab.title : (identity?.label ?? tab.title));
+    },
+    []
+  );
 
   const commitTabRename = useCallback(
     (tabId: string, save: boolean) => {
@@ -311,22 +607,81 @@ export const App: React.FC = () => {
       editingTabIdRef.current = null;
       const trimmed = sanitizeSessionLabel(editingTabDraft, 48);
       setEditingTabId(null);
-      if (save && trimmed) {
-        setSessions((prev) =>
-          prev.map((sess) =>
-            sess.id !== activeSession.id
-              ? sess
-              : {
-                  ...sess,
-                  tabs: sess.tabs.map((t) =>
-                    t.id === tabId ? { ...t, title: trimmed } : t
-                  ),
-                }
-          )
-        );
-      }
+      if (!save) return;
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id !== activeSession.id
+            ? sess
+            : {
+                ...sess,
+                tabs: sess.tabs.map((t, idx) => {
+                  if (t.id !== tabId) return t;
+                  if (!trimmed) {
+                    // Clearing the title resets back to automatic harness/app naming
+                    return {
+                      ...t,
+                      title: `Shell ${idx + 1}`,
+                      customTitle: false,
+                    };
+                  }
+                  return { ...t, title: trimmed, customTitle: true };
+                }),
+              }
+        )
+      );
     },
     [activeSession.id, editingTabDraft]
+  );
+
+  const handleSetTabIcon = useCallback(
+    (tabId: string, icon: TabIconId, keepOpen = false) => {
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id !== activeSession.id
+            ? sess
+            : {
+                ...sess,
+                tabs: sess.tabs.map((t) =>
+                  t.id === tabId
+                    ? { ...t, icon: icon === "auto" ? undefined : icon }
+                    : t
+                ),
+              }
+        )
+      );
+      if (!keepOpen) {
+        setTabPopover(null);
+        focusActiveTerminal();
+      }
+    },
+    [activeSession.id, focusActiveTerminal]
+  );
+
+  const handleResetTabIdentity = useCallback(
+    (tabId: string) => {
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id !== activeSession.id
+            ? sess
+            : {
+                ...sess,
+                tabs: sess.tabs.map((t, idx) =>
+                  t.id === tabId
+                    ? {
+                        ...t,
+                        title: `Shell ${idx + 1}`,
+                        customTitle: false,
+                        icon: undefined,
+                      }
+                    : t
+                ),
+              }
+        )
+      );
+      setTabPopover(null);
+      focusActiveTerminal();
+    },
+    [activeSession.id, focusActiveTerminal]
   );
 
   const handleCloseSearch = useCallback(() => {
@@ -989,11 +1344,40 @@ export const App: React.FC = () => {
     [activeSession.id]
   );
 
+  const refreshActivePaneMetaRef = useRef<() => void>(() => {});
+
+  const handlePaneTitleChange = useCallback((paneId: string, title: string) => {
+    setPaneOscTitles((prev) => {
+      if ((prev[paneId] ?? "") === title) return prev;
+      return { ...prev, [paneId]: title };
+    });
+    cwdDirtyRef.current = true;
+    if (quickMetaTimerRef.current !== null) {
+      window.clearTimeout(quickMetaTimerRef.current);
+    }
+    quickMetaTimerRef.current = window.setTimeout(() => {
+      quickMetaTimerRef.current = null;
+      refreshActivePaneMetaRef.current();
+    }, 140);
+  }, []);
+
   const handleCommandEntered = useCallback(
     (paneId: string, cmd: string) => {
       cwdDirtyRef.current = true;
       recordSessionCommand(cmd);
       const trimmed = cmd.trim();
+      if (trimmed) {
+        setPaneActiveCommands((prev) =>
+          prev[paneId] === trimmed ? prev : { ...prev, [paneId]: trimmed }
+        );
+        if (quickMetaTimerRef.current !== null) {
+          window.clearTimeout(quickMetaTimerRef.current);
+        }
+        quickMetaTimerRef.current = window.setTimeout(() => {
+          quickMetaTimerRef.current = null;
+          refreshActivePaneMetaRef.current();
+        }, 180);
+      }
       const match = trimmed.match(/^(?:cd|Set-Location)(?:\s+(?:--\s+)?(.+))?$/i);
       if (!match) return;
       let target = (match[1] ?? "").trim();
@@ -1083,7 +1467,7 @@ export const App: React.FC = () => {
     setFloatingFocused(true);
   }, []);
 
-  // Poll live CWDs for all panes in the active session
+  // Poll live CWDs + foreground app processes for all panes in the active session
   useEffect(() => {
     cwdDirtyRef.current = true;
     const paneIds = [
@@ -1092,35 +1476,1012 @@ export const App: React.FC = () => {
     ];
     if (paneIds.length === 0) return;
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === "hidden" || !cwdDirtyRef.current) return;
+    const runMetaPoll = () => {
+      if (
+        document.visibilityState === "hidden" ||
+        dragStateRef.current !== null
+      ) {
+        return;
+      }
       cwdDirtyRef.current = false;
-      void ptyGetCwds(paneIds).then((cwds) => {
-        const entries = Object.entries(cwds);
-        if (entries.length === 0) return;
-        setSessions((prev) => {
-          let anyChanged = false;
-          const next = prev.map((sess) => {
-            if (sess.id !== activeSession.id) return sess;
-            let changed = false;
-            const nextCwds = { ...(sess.paneCwds ?? {}) };
-            for (const [id, dir] of entries) {
-              if (dir && nextCwds[id] !== dir) {
-                nextCwds[id] = dir;
-                changed = true;
+      void ptyGetPaneMeta(paneIds).then((metaMap) => {
+        const entries = Object.entries(metaMap);
+        if (entries.length > 0) {
+          setSessions((prev) => {
+            let anyChanged = false;
+            const next = prev.map((sess) => {
+              if (sess.id !== activeSession.id) return sess;
+              let changed = false;
+              const nextCwds = { ...(sess.paneCwds ?? {}) };
+              for (const [id, meta] of entries) {
+                if (meta.cwd && nextCwds[id] !== meta.cwd) {
+                  nextCwds[id] = meta.cwd;
+                  changed = true;
+                }
               }
-            }
-            if (!changed) return sess;
-            anyChanged = true;
-            return { ...sess, paneCwds: nextCwds };
+              if (!changed) return sess;
+              anyChanged = true;
+              return { ...sess, paneCwds: nextCwds };
+            });
+            return anyChanged ? next : prev;
           });
-          return anyChanged ? next : prev;
+        }
+
+        setPaneFgProcesses((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of paneIds) {
+            const fg = metaMap[id]?.fg_process ?? null;
+            if ((prev[id] ?? null) !== fg) {
+              next[id] = fg;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+
+        setPaneActiveCommands((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of paneIds) {
+            if (prev[id] && !(metaMap[id]?.fg_process)) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
       });
-    }, 3000);
+    };
 
-    return () => window.clearInterval(timer);
+    refreshActivePaneMetaRef.current = runMetaPoll;
+    // Initial short sync so left CWD prefix and app icon appear promptly
+    const initTimer = window.setTimeout(runMetaPoll, 220);
+
+    const timer = window.setInterval(() => {
+      if (
+        document.visibilityState === "hidden" ||
+        !cwdDirtyRef.current ||
+        dragStateRef.current !== null
+      ) {
+        return;
+      }
+      runMetaPoll();
+    }, 1500);
+
+    return () => {
+      window.clearTimeout(initTimer);
+      window.clearInterval(timer);
+      if (quickMetaTimerRef.current !== null) {
+        window.clearTimeout(quickMetaTimerRef.current);
+        quickMetaTimerRef.current = null;
+      }
+    };
   }, [activeSession.id, activeSession.tabs, activeSession.floatingPaneId]);
+
+  const handleMergeTabIntoTab = useCallback(
+    (
+      sourceTabId: string,
+      targetTabId: string,
+      targetPaneId: string,
+      zone: Exclude<DockZone, "center">
+    ) => {
+      if (sourceTabId === targetTabId) return;
+      let focusId = "";
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          const src = sess.tabs.find((t) => t.id === sourceTabId);
+          const dst = sess.tabs.find((t) => t.id === targetTabId);
+          if (!src || !dst) return sess;
+          const dstLeaves = collectLeafIds(dst.root);
+          const effectiveTargetPaneId = dstLeaves.includes(targetPaneId)
+            ? targetPaneId
+            : dst.activePaneId;
+          const nextRoot = dockSubtreeAtPane(
+            dst.root,
+            effectiveTargetPaneId,
+            src.root,
+            zone
+          );
+          focusId = src.activePaneId;
+          const nextTabs = sess.tabs
+            .filter((t) => t.id !== sourceTabId)
+            .map((t) =>
+              t.id !== targetTabId
+                ? t
+                : {
+                    ...t,
+                    root: nextRoot,
+                    activePaneId: src.activePaneId,
+                  }
+            );
+          return {
+            ...sess,
+            tabs: nextTabs,
+            activeTabId: targetTabId,
+          };
+        })
+      );
+      setFloatingFocused(false);
+      announceDrag(`Docked tab into ${zone} split`);
+      window.setTimeout(() => {
+        if (focusId) focusRegisteredTerminal(focusId);
+      }, 24);
+    },
+    [announceDrag]
+  );
+
+  const handleExtractPaneToTab = useCallback(
+    (sourceTabId: string, paneId: string, insertIndex?: number) => {
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          const srcTab = sess.tabs.find((t) => t.id === sourceTabId);
+          if (!srcTab) return sess;
+          const leaves = collectLeafIds(srcTab.root);
+          if (leaves.length <= 1 || !leaves.includes(paneId)) return sess;
+          const reducedRoot = removeLeaf(srcTab.root, paneId);
+          if (!reducedRoot) return sess;
+          const remainingLeaves = collectLeafIds(reducedRoot);
+          const newTab: TerminalTab = {
+            id: nextId("tab"),
+            title: `Shell ${sess.tabs.length + 1}`,
+            root: { type: "leaf", paneId },
+            activePaneId: paneId,
+          };
+          const updatedTabs = sess.tabs.map((t) =>
+            t.id !== sourceTabId
+              ? t
+              : {
+                  ...t,
+                  root: reducedRoot,
+                  activePaneId:
+                    t.activePaneId === paneId
+                      ? remainingLeaves[0]
+                      : t.activePaneId,
+                }
+          );
+          const targetIdx =
+            typeof insertIndex === "number"
+              ? Math.max(0, Math.min(updatedTabs.length, insertIndex))
+              : updatedTabs.length;
+          updatedTabs.splice(targetIdx, 0, newTab);
+          return {
+            ...sess,
+            tabs: updatedTabs,
+            activeTabId: newTab.id,
+          };
+        })
+      );
+      setFloatingFocused(false);
+      announceDrag("Moved pane into new tab");
+      window.setTimeout(() => focusRegisteredTerminal(paneId), 24);
+    },
+    [announceDrag]
+  );
+
+  const handleSwapOrMovePane = useCallback(
+    (
+      tabId: string,
+      sourcePaneId: string,
+      targetPaneId: string,
+      zone: DockZone
+    ) => {
+      if (sourcePaneId === targetPaneId) return;
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          return {
+            ...sess,
+            tabs: sess.tabs.map((t) => {
+              if (t.id !== tabId) return t;
+              const nextRoot = moveLeafToZone(
+                t.root,
+                sourcePaneId,
+                targetPaneId,
+                zone
+              );
+              return {
+                ...t,
+                root: nextRoot,
+                activePaneId: sourcePaneId,
+              };
+            }),
+          };
+        })
+      );
+      setFloatingFocused(false);
+      announceDrag(
+        zone === "center"
+          ? "Swapped split panes"
+          : `Moved pane to ${zone} split`
+      );
+      window.setTimeout(() => focusRegisteredTerminal(sourcePaneId), 24);
+    },
+    [announceDrag]
+  );
+
+  const handlePromotePaneToFloat = useCallback(
+    (sourceTabId: string, paneId: string) => {
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          const srcTab = sess.tabs.find((t) => t.id === sourceTabId);
+          if (!srcTab) return sess;
+          const leaves = collectLeafIds(srcTab.root);
+          if (!leaves.includes(paneId)) return sess;
+
+          const existingFloat = sess.floatingPaneId;
+          // Swap with existing floating pane if one exists; otherwise detach pane (or spawn a fresh base tab on 1-pane windows)
+          if (existingFloat) {
+            const replaceLeaf = (node: SplitNode): SplitNode => {
+              if (node.type === "leaf") {
+                return node.paneId === paneId
+                  ? { type: "leaf", paneId: existingFloat }
+                  : node;
+              }
+              return {
+                ...node,
+                first: replaceLeaf(node.first),
+                second: replaceLeaf(node.second),
+              };
+            };
+            return {
+              ...sess,
+              floatingPaneId: paneId,
+              floatingVisible: true,
+              tabs: sess.tabs.map((t) =>
+                t.id !== sourceTabId
+                  ? t
+                  : {
+                      ...t,
+                      root: replaceLeaf(t.root),
+                      activePaneId:
+                        t.activePaneId === paneId
+                          ? existingFloat
+                          : t.activePaneId,
+                    }
+              ),
+            };
+          }
+
+          if (leaves.length > 1) {
+            const reduced = removeLeaf(srcTab.root, paneId);
+            if (!reduced) return sess;
+            const rem = collectLeafIds(reduced);
+            return {
+              ...sess,
+              floatingPaneId: paneId,
+              floatingVisible: true,
+              tabs: sess.tabs.map((t) =>
+                t.id !== sourceTabId
+                  ? t
+                  : {
+                      ...t,
+                      root: reduced,
+                      activePaneId:
+                        t.activePaneId === paneId ? rem[0] : t.activePaneId,
+                    }
+              ),
+            };
+          }
+
+          if (sess.tabs.length > 1) {
+            const idx = sess.tabs.findIndex((t) => t.id === sourceTabId);
+            const remaining = sess.tabs.filter((t) => t.id !== sourceTabId);
+            const nextActive = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+            return {
+              ...sess,
+              floatingPaneId: paneId,
+              floatingVisible: true,
+              tabs: remaining,
+              activeTabId: nextActive.id,
+            };
+          }
+
+          const inheritedCwd = sess.paneCwds?.[paneId];
+          const freshTab = createTab(1);
+          return {
+            ...sess,
+            floatingPaneId: paneId,
+            floatingVisible: true,
+            tabs: [freshTab],
+            activeTabId: freshTab.id,
+            ...(inheritedCwd
+              ? {
+                  paneCwds: {
+                    ...(sess.paneCwds ?? {}),
+                    [freshTab.activePaneId]: inheritedCwd,
+                  },
+                }
+              : {}),
+          };
+        })
+      );
+      setFloatingFocused(true);
+      announceDrag("Moved shell into floating pane");
+      window.setTimeout(() => focusRegisteredTerminal(paneId), 24);
+    },
+    [announceDrag]
+  );
+
+  const handleSwapWithNextPane = useCallback(
+    (paneId: string) => {
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          return {
+            ...sess,
+            tabs: sess.tabs.map((t) => {
+              const leaves = collectLeafIds(t.root);
+              const idx = leaves.indexOf(paneId);
+              if (idx === -1 || leaves.length < 2) return t;
+              const partner = leaves[(idx + 1) % leaves.length];
+              return {
+                ...t,
+                root: swapLeavesInTree(t.root, paneId, partner),
+                activePaneId: paneId,
+              };
+            }),
+          };
+        })
+      );
+      announceDrag("Swapped split panes");
+      window.setTimeout(() => focusRegisteredTerminal(paneId), 24);
+    },
+    [announceDrag]
+  );
+
+  const handleMoveTabByDelta = useCallback(
+    (tabId: string, delta: -1 | 1) => {
+      setSessions((prev) =>
+        prev.map((sess) => {
+          if (sess.id !== activeSessionIdRef.current) return sess;
+          const idx = sess.tabs.findIndex((t) => t.id === tabId);
+          if (idx === -1) return sess;
+          const nextTabs = reorderTabs(sess.tabs, tabId, idx + delta);
+          if (nextTabs === sess.tabs) return sess;
+          return { ...sess, tabs: nextTabs };
+        })
+      );
+    },
+    []
+  );
+
+  const updateDragGhostPosition = useCallback((x: number, y: number) => {
+    const ghost = dragGhostRef.current;
+    if (ghost) {
+      ghost.style.transform = `translate3d(${(x + 14).toFixed(1)}px, ${(y + 14).toFixed(1)}px, 0)`;
+    }
+  }, []);
+
+  const resetDragGhostPosition = useCallback(() => {
+    const ghost = dragGhostRef.current;
+    if (ghost) {
+      ghost.style.transform = "translate3d(-9999px, -9999px, 0)";
+    }
+  }, []);
+
+  const measureDragLayoutCache = useCallback((): DragLayoutCache => {
+    const topbarRect = topbarRef.current?.getBoundingClientRect();
+    const floatElRect = floatBtnRef.current?.getBoundingClientRect();
+    const tabsEl = tabsContainerRef.current;
+    const tabsRect = tabsEl?.getBoundingClientRect();
+    const pills: DragLayoutCache["pills"] = [];
+    if (tabsEl) {
+      const pillEls = tabsEl.querySelectorAll<HTMLElement>(".tab-pill");
+      for (let i = 0; i < pillEls.length; i += 1) {
+        const el = pillEls[i];
+        const r = el.getBoundingClientRect();
+        pills.push({
+          left: r.left,
+          width: r.width,
+          offsetLeft: el.offsetLeft,
+          offsetWidth: el.offsetWidth,
+        });
+      }
+    }
+    const layer = activeSessionLayerRef.current;
+    const grid = activeGridRef.current;
+    const rawLayerRect = layer?.getBoundingClientRect() ?? null;
+    const layerRect =
+      rawLayerRect && rawLayerRect.width > 0 && rawLayerRect.height > 0
+        ? {
+            left: rawLayerRect.left,
+            top: rawLayerRect.top,
+            right: rawLayerRect.right,
+            bottom: rawLayerRect.bottom,
+            width: rawLayerRect.width,
+            height: rawLayerRect.height,
+          }
+        : null;
+    const slots: DragLayoutCache["slots"] = [];
+    if (layerRect && grid) {
+      const layerW = Math.round(layerRect.width);
+      const layerH = Math.round(layerRect.height);
+      const slotEls = grid.querySelectorAll<HTMLElement>("[data-slot-pane-id]");
+      for (let i = 0; i < slotEls.length; i += 1) {
+        const el = slotEls[i];
+        const paneId = el.dataset.slotPaneId;
+        if (!paneId) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) continue;
+        const relLeft = Math.max(0, Math.round(r.left - layerRect.left));
+        const relTop = Math.max(0, Math.round(r.top - layerRect.top));
+        const relRight = Math.min(layerW, Math.round(r.right - layerRect.left));
+        const relBottom = Math.min(layerH, Math.round(r.bottom - layerRect.top));
+        slots.push({
+          paneId,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+          relLeft,
+          relTop,
+          relWidth: Math.max(0, relRight - relLeft),
+          relHeight: Math.max(0, relBottom - relTop),
+        });
+      }
+    }
+    const cache: DragLayoutCache = {
+      topbarBottom: topbarRect ? topbarRect.bottom : 42,
+      floatRect: floatElRect
+        ? {
+            left: floatElRect.left,
+            right: floatElRect.right,
+            top: floatElRect.top,
+            bottom: floatElRect.bottom,
+          }
+        : null,
+      tabsLeft: tabsRect ? tabsRect.left : 0,
+      pills,
+      layerRect,
+      slots,
+    };
+    dragLayoutCacheRef.current = cache;
+    return cache;
+  }, []);
+
+  // Compute hit-tested dock target from cached drag geometry (zero per-frame DOM reflows)
+  const resolveHoverTarget = useCallback(
+    (
+      drag: ActiveDragState,
+      clientX: number,
+      clientY: number
+    ): DockHoverTarget => {
+      const cache = dragLayoutCacheRef.current ?? measureDragLayoutCache();
+
+      // Drop onto Float button in topbar (for pane drag)
+      if (
+        drag.kind === "pane" &&
+        cache.floatRect &&
+        clientX >= cache.floatRect.left - 8 &&
+        clientX <= cache.floatRect.right + 8 &&
+        clientY >= cache.floatRect.top - 6 &&
+        clientY <= cache.floatRect.bottom + 14
+      ) {
+        return { kind: "float-btn" };
+      }
+
+      // Pointer inside topbar band
+      if (clientY <= cache.topbarBottom + 18) {
+        if (drag.kind === "pane") {
+          const sess = sessionsRef.current.find(
+            (s) => s.id === drag.sessionId
+          );
+          const srcTab = sess?.tabs.find((t) => t.id === drag.sourceTabId);
+          if (!srcTab || collectLeafIds(srcTab.root).length <= 1) {
+            return null;
+          }
+          if (clientX < cache.tabsLeft - 24) return null;
+          const pills = cache.pills;
+          let insertIndex = pills.length;
+          let indicatorLeft =
+            pills.length > 0
+              ? pills[pills.length - 1].offsetLeft +
+                pills[pills.length - 1].offsetWidth +
+                2
+              : 0;
+          for (let i = 0; i < pills.length; i += 1) {
+            const p = pills[i];
+            if (clientX < p.left + p.width * 0.5) {
+              insertIndex = i;
+              indicatorLeft = p.offsetLeft - 1;
+              break;
+            }
+          }
+          return { kind: "tab-bar", insertIndex, indicatorLeft };
+        }
+        return null;
+      }
+
+      // Pointer inside terminal stage -> hit test cached split slots
+      const layerRect = cache.layerRect;
+      if (
+        !layerRect ||
+        clientX < layerRect.left ||
+        clientX > layerRect.right ||
+        clientY < layerRect.top ||
+        clientY > layerRect.bottom
+      ) {
+        return null;
+      }
+
+      for (let i = 0; i < cache.slots.length; i += 1) {
+        const s = cache.slots[i];
+        if (
+          clientX >= s.left &&
+          clientX <= s.right &&
+          clientY >= s.top &&
+          clientY <= s.bottom
+        ) {
+          if (drag.kind === "pane" && s.paneId === drag.paneId) {
+            return null;
+          }
+          const relX = (clientX - s.left) / s.width;
+          const relY = (clientY - s.top) / s.height;
+          const zone = computeDockZone(relX, relY, drag.kind === "pane");
+          const slotRect: PaneSlotRect = {
+            left: s.relLeft,
+            top: s.relTop,
+            width: s.relWidth,
+            height: s.relHeight,
+          };
+          return {
+            kind: "pane",
+            targetTabId:
+              drag.kind === "tab" ? drag.previewTabId : drag.sourceTabId,
+            targetPaneId: s.paneId,
+            zone,
+            rect: slotRect,
+          };
+        }
+      }
+      return null;
+    },
+    [measureDragLayoutCache]
+  );
+
+  // Vivaldi/Brave tab drag starter (reorders in topbar, splits in terminal stage)
+  const handleTabPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLButtonElement>, tab: TerminalTab) => {
+      if (e.button !== 0 || editingTabIdRef.current !== null) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let started = false;
+      let rafId: number | null = null;
+      let cacheRefreshRafId: number | null = null;
+      let latestX = startX;
+      let latestY = startY;
+
+      const scheduleCacheRefresh = () => {
+        dragLayoutCacheRef.current = null;
+        if (cacheRefreshRafId !== null) {
+          window.cancelAnimationFrame(cacheRefreshRafId);
+        }
+        cacheRefreshRafId = window.requestAnimationFrame(() => {
+          cacheRefreshRafId = null;
+          if (dragStateRef.current) {
+            measureDragLayoutCache();
+          }
+        });
+      };
+
+      const stepMove = () => {
+        rafId = null;
+        const cur = dragStateRef.current;
+        if (!cur || cur.kind !== "tab") return;
+        const cache = dragLayoutCacheRef.current ?? measureDragLayoutCache();
+
+        if (latestY <= cache.topbarBottom + 18) {
+          const sess = sessionsRef.current.find((s) => s.id === cur.sessionId);
+          if (sess && sess.tabs.length > 1) {
+            const pills =
+              cache.pills.length === sess.tabs.length
+                ? cache.pills
+                : measureDragLayoutCache().pills;
+            const currentIdx = sess.tabs.findIndex((t) => t.id === cur.tabId);
+            if (currentIdx !== -1 && pills.length === sess.tabs.length) {
+              const targetIdx = computeTabReorderIndex(
+                pills,
+                currentIdx,
+                latestX
+              );
+              if (targetIdx !== currentIdx) {
+                setSessions((prev) =>
+                  prev.map((s) => {
+                    if (s.id !== cur.sessionId) return s;
+                    const nextTabs = reorderTabs(s.tabs, cur.tabId, targetIdx);
+                    return nextTabs === s.tabs ? s : { ...s, tabs: nextTabs };
+                  })
+                );
+                scheduleCacheRefresh();
+              }
+            }
+          }
+          if (cur.hover !== null || cur.inStage) {
+            const wasInStage = cur.inStage;
+            const updated: ActiveDragState = {
+              ...cur,
+              inStage: false,
+              hover: null,
+            };
+            dragStateRef.current = updated;
+            setActiveDrag((prev) =>
+              prev && prev.kind === "tab"
+                ? { ...prev, inStage: false, hover: null }
+                : prev
+            );
+            if (wasInStage) {
+              scheduleCacheRefresh();
+            }
+          }
+          return;
+        }
+
+        // Only dock-split if session has at least one other tab to split with
+        const sess = sessionsRef.current.find((s) => s.id === cur.sessionId);
+        if (!sess || sess.tabs.length <= 1) return;
+        if (!cur.inStage) {
+          const entered: ActiveDragState = { ...cur, inStage: true };
+          dragStateRef.current = entered;
+          setActiveDrag((prev) =>
+            prev && prev.kind === "tab" ? { ...prev, inStage: true } : prev
+          );
+          if (cur.tabId === sess.activeTabId) {
+            // Re-measure once after React swaps displayedTab to previewTabId so cached slot bounds
+            // reflect the destination tab's real [data-slot-pane-id] elements.
+            dragLayoutCacheRef.current = null;
+            if (rafId === null) {
+              rafId = window.requestAnimationFrame(stepMove);
+            }
+            return;
+          }
+        }
+        const activeCur = dragStateRef.current;
+        if (!activeCur || activeCur.kind !== "tab") return;
+        const nextHover = resolveHoverTarget(activeCur, latestX, latestY);
+        const same =
+          activeCur.hover?.kind === nextHover?.kind &&
+          (nextHover?.kind !== "pane" ||
+            (activeCur.hover?.kind === "pane" &&
+              activeCur.hover.targetPaneId === nextHover.targetPaneId &&
+              activeCur.hover.zone === nextHover.zone &&
+              activeCur.hover.targetTabId === nextHover.targetTabId));
+        if (!same) {
+          const updated: ActiveDragState = { ...activeCur, hover: nextHover };
+          dragStateRef.current = updated;
+          setActiveDrag((prev) =>
+            prev && prev.kind === "tab" ? { ...prev, hover: nextHover } : prev
+          );
+        }
+      };
+
+      const onResize = () => {
+        dragLayoutCacheRef.current = null;
+      };
+
+      const cleanup = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        if (cacheRefreshRafId !== null) {
+          window.cancelAnimationFrame(cacheRefreshRafId);
+          cacheRefreshRafId = null;
+        }
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("resize", onResize);
+        window.removeEventListener("blur", onCancel);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("keydown", onKeyDown, true);
+        dragLayoutCacheRef.current = null;
+        resetDragGhostPosition();
+      };
+
+      const onCancel = () => {
+        cleanup();
+        suppressNextTabClickRef.current = false;
+        dragStateRef.current = null;
+        setActiveDrag(null);
+      };
+
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") {
+          onCancel();
+        }
+      };
+
+      const onKeyDown = (ke: KeyboardEvent) => {
+        if (ke.key === "Escape") {
+          ke.preventDefault();
+          ke.stopPropagation();
+          onCancel();
+        }
+      };
+
+      const onMove = (me: PointerEvent) => {
+        latestX = me.clientX;
+        latestY = me.clientY;
+        if (!started) {
+          if (Math.hypot(latestX - startX, latestY - startY) < 6) return;
+          started = true;
+          suppressNextTabClickRef.current = true;
+          setTabPopover(null);
+          const sess = sessionsRef.current.find(
+            (s) => s.id === activeSessionIdRef.current
+          );
+          if (!sess) {
+            cleanup();
+            suppressNextTabClickRef.current = false;
+            return;
+          }
+          const idx = sess.tabs.findIndex((t) => t.id === tab.id);
+          const fallbackTab =
+            sess.activeTabId !== tab.id
+              ? sess.tabs.find((t) => t.id === sess.activeTabId)
+              : sess.tabs.filter((t) => t.id !== tab.id)[Math.max(0, idx - 1)] ??
+                sess.tabs.find((t) => t.id !== tab.id);
+          const idInfo = displayedTabIdentitiesRef.current.get(tab.id);
+          measureDragLayoutCache();
+          const nextDrag: ActiveDragState = {
+            kind: "tab",
+            sessionId: sess.id,
+            tabId: tab.id,
+            label: idInfo?.label ?? tab.title,
+            icon: idInfo?.icon ?? "terminal",
+            previewTabId: fallbackTab?.id ?? tab.id,
+            inStage: false,
+            hover: null,
+          };
+          dragStateRef.current = nextDrag;
+          setActiveDrag(nextDrag);
+        }
+        updateDragGhostPosition(latestX, latestY);
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(stepMove);
+        }
+      };
+
+      const onUp = () => {
+        const cur = dragStateRef.current;
+        cleanup();
+        dragStateRef.current = null;
+        setActiveDrag(null);
+        if (started) {
+          window.setTimeout(() => {
+            suppressNextTabClickRef.current = false;
+          }, 80);
+        }
+        if (
+          cur &&
+          cur.kind === "tab" &&
+          cur.hover?.kind === "pane" &&
+          cur.hover.zone !== "center"
+        ) {
+          handleMergeTabIntoTab(
+            cur.tabId,
+            cur.hover.targetTabId,
+            cur.hover.targetPaneId,
+            cur.hover.zone
+          );
+        }
+      };
+
+      window.addEventListener("pointermove", onMove, { passive: true });
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("resize", onResize, { passive: true });
+      window.addEventListener("blur", onCancel);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("keydown", onKeyDown, true);
+    },
+    [
+      resolveHoverTarget,
+      handleMergeTabIntoTab,
+      measureDragLayoutCache,
+      updateDragGhostPosition,
+      resetDragGhostPosition,
+    ]
+  );
+
+  // Hold-anywhere (480ms) main shell pane drag starter + scoped pane perimeter horizon glow
+  const handlePaneLongPressStart = useCallback(
+    (paneId: string, clientX: number, clientY: number) => {
+      const sess = sessionsRef.current.find(
+        (s) => s.id === activeSessionIdRef.current
+      );
+      if (!sess) return;
+      const srcTab = sess.tabs.find((t) =>
+        collectLeafIds(t.root).includes(paneId)
+      );
+      if (!srcTab) return;
+
+      const cache = measureDragLayoutCache();
+      const tabsRect = tabsContainerRef.current?.getBoundingClientRect();
+      const ind = tabIndicatorRef.current;
+      const streakCenterX = tabsRect
+        ? tabsRect.left + ind.left + ind.width / 2
+        : clientX;
+      const layerLeft = cache.layerRect?.left ?? 0;
+      const layerW = Math.max(1, cache.layerRect?.width ?? window.innerWidth);
+      const originStreakX = streakCenterX - layerLeft;
+      const originStreakPct = Math.max(
+        6,
+        Math.min(94, (originStreakX / layerW) * 100)
+      );
+
+      const idInfo = displayedTabIdentitiesRef.current.get(srcTab.id);
+      const initialDrag: ActiveDragState = {
+        kind: "pane",
+        sessionId: sess.id,
+        sourceTabId: srcTab.id,
+        paneId,
+        label: idInfo?.label ?? srcTab.title,
+        icon: idInfo?.icon ?? "terminal",
+        originStreakX,
+        originStreakPct,
+        hover: null,
+      };
+      dragStateRef.current = initialDrag;
+      updateDragGhostPosition(clientX, clientY);
+      setTabPopover(null);
+      setActiveDrag(initialDrag);
+      announceDrag(
+        "Pane drag armed — drop on a pane edge to split, center to swap, Float button to float, or top bar for new tab"
+      );
+
+      let latestX = clientX;
+      let latestY = clientY;
+      let rafId: number | null = null;
+      let sawPointerMove = false;
+      let finished = false;
+
+      const stepMove = () => {
+        rafId = null;
+        const cur = dragStateRef.current;
+        if (!cur || cur.kind !== "pane") return;
+        const nextHover = resolveHoverTarget(cur, latestX, latestY);
+        const same =
+          cur.hover?.kind === nextHover?.kind &&
+          (nextHover?.kind === "float-btn" ||
+            nextHover === null ||
+            (nextHover.kind === "tab-bar" &&
+              cur.hover?.kind === "tab-bar" &&
+              cur.hover.insertIndex === nextHover.insertIndex) ||
+            (nextHover.kind === "pane" &&
+              cur.hover?.kind === "pane" &&
+              cur.hover.targetPaneId === nextHover.targetPaneId &&
+              cur.hover.zone === nextHover.zone));
+        if (!same) {
+          const updated: ActiveDragState = { ...cur, hover: nextHover };
+          dragStateRef.current = updated;
+          setActiveDrag(updated);
+        }
+      };
+
+      const scheduleStep = () => {
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(stepMove);
+        }
+      };
+
+      const onResize = () => {
+        dragLayoutCacheRef.current = null;
+      };
+
+      const cleanup = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("mousemove", onMouseMoveFallback);
+        window.removeEventListener("pointerup", onUp, true);
+        window.removeEventListener("mouseup", onUp, true);
+        window.removeEventListener("pointercancel", onCancel);
+        window.removeEventListener("resize", onResize);
+        window.removeEventListener("blur", onCancel);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+        window.removeEventListener("keydown", onKeyDown, true);
+        dragLayoutCacheRef.current = null;
+        resetDragGhostPosition();
+      };
+
+      const onCancel = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        dragStateRef.current = null;
+        setActiveDrag(null);
+      };
+
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "hidden") {
+          onCancel();
+        }
+      };
+
+      const onKeyDown = (ke: KeyboardEvent) => {
+        if (ke.key === "Escape") {
+          ke.preventDefault();
+          ke.stopPropagation();
+          onCancel();
+        }
+      };
+
+      const onPointerMove = (pe: PointerEvent) => {
+        sawPointerMove = true;
+        latestX = pe.clientX;
+        latestY = pe.clientY;
+        updateDragGhostPosition(latestX, latestY);
+        scheduleStep();
+      };
+
+      const onMouseMoveFallback = (me: MouseEvent) => {
+        if (sawPointerMove) return;
+        latestX = me.clientX;
+        latestY = me.clientY;
+        updateDragGhostPosition(latestX, latestY);
+        scheduleStep();
+      };
+
+      const onUp = (ue: Event) => {
+        if (finished) return;
+        finished = true;
+        ue.preventDefault();
+        ue.stopPropagation();
+        const cur = dragStateRef.current;
+        cleanup();
+        dragStateRef.current = null;
+        setActiveDrag(null);
+        if (!cur || cur.kind !== "pane" || !cur.hover) return;
+        if (cur.hover.kind === "pane") {
+          handleSwapOrMovePane(
+            cur.sourceTabId,
+            cur.paneId,
+            cur.hover.targetPaneId,
+            cur.hover.zone
+          );
+        } else if (cur.hover.kind === "tab-bar") {
+          handleExtractPaneToTab(
+            cur.sourceTabId,
+            cur.paneId,
+            cur.hover.insertIndex
+          );
+        } else if (cur.hover.kind === "float-btn") {
+          handlePromotePaneToFloat(cur.sourceTabId, cur.paneId);
+        }
+      };
+
+      window.addEventListener("pointermove", onPointerMove, { passive: true });
+      window.addEventListener("mousemove", onMouseMoveFallback, {
+        passive: true,
+      });
+      window.addEventListener("pointerup", onUp, true);
+      window.addEventListener("mouseup", onUp, true);
+      window.addEventListener("pointercancel", onCancel);
+      window.addEventListener("resize", onResize, { passive: true });
+      window.addEventListener("blur", onCancel);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      window.addEventListener("keydown", onKeyDown, true);
+    },
+    [
+      announceDrag,
+      measureDragLayoutCache,
+      updateDragGhostPosition,
+      resetDragGhostPosition,
+      resolveHoverTarget,
+      handleSwapOrMovePane,
+      handleExtractPaneToTab,
+      handlePromotePaneToFloat,
+    ]
+  );
 
   const handleNewTab = useCallback(() => {
     let createdPaneId = "";
@@ -1149,6 +2510,15 @@ export const App: React.FC = () => {
 
   const handleCloseTab = useCallback(
     (tabId: string) => {
+      const currentSess = sessionsRef.current.find(
+        (s) => s.id === activeSession.id
+      );
+      const closingTab = currentSess?.tabs.find((t) => t.id === tabId);
+      if (closingTab) {
+        for (const leafId of collectLeafIds(closingTab.root)) {
+          void ptyKill(leafId);
+        }
+      }
       setEditingTabId((cur) => {
         if (cur === tabId) {
           renameFinishedRef.current = true;
@@ -1376,7 +2746,7 @@ export const App: React.FC = () => {
       const stageRect = stage.getBoundingClientRect();
       if (stageRect.width <= 0 || stageRect.height <= 0) return;
 
-      const sess = sessions.find((s) => s.id === sessionId);
+      const sess = sessionsRef.current.find((s) => s.id === sessionId);
       if (!sess) return;
       const pin = sess.floatingPin ?? "center";
       const startSize = sess.floatingSize ?? getDefaultFloatingSize(pin);
@@ -1388,11 +2758,16 @@ export const App: React.FC = () => {
 
       setIsFloatingResizing(true);
 
-      const onMove = (ev: PointerEvent) => {
+      let resizeRafId: number | null = null;
+      let latestClientX = startX;
+      let latestClientY = startY;
+
+      const flushResize = () => {
+        resizeRafId = null;
         const dxPct =
-          ((ev.clientX - startX) / stageRect.width) * 100 * scale * dirX;
+          ((latestClientX - startX) / stageRect.width) * 100 * scale * dirX;
         const dyPct =
-          ((ev.clientY - startY) / stageRect.height) * 100 * scale * dirY;
+          ((latestClientY - startY) / stageRect.height) * 100 * scale * dirY;
         const nextSize = clampFloatingSize({
           w: startSize.w + dxPct,
           h: startSize.h + dyPct,
@@ -1404,18 +2779,30 @@ export const App: React.FC = () => {
         );
       };
 
+      const onMove = (ev: PointerEvent) => {
+        latestClientX = ev.clientX;
+        latestClientY = ev.clientY;
+        if (resizeRafId === null) {
+          resizeRafId = window.requestAnimationFrame(flushResize);
+        }
+      };
+
       const onUp = () => {
+        if (resizeRafId !== null) {
+          window.cancelAnimationFrame(resizeRafId);
+          resizeRafId = null;
+        }
         setIsFloatingResizing(false);
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         window.removeEventListener("pointercancel", onUp);
       };
 
-      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointermove", onMove, { passive: true });
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [sessions]
+    []
   );
 
   const handleFloatingHeaderPointerDown = useCallback(
@@ -1453,10 +2840,19 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
-    const el = floatingPaneRef.current;
-    if (!el) return;
+    const layer = activeSessionLayerRef.current;
+    const floatPaneId = activeSession.floatingPaneId;
+    if (!layer || !floatPaneId || !activeSession.floatingVisible) return;
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey || e.altKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      const inFloatChrome = Boolean(
+        floatingPaneRef.current && target && floatingPaneRef.current.contains(target)
+      );
+      const inFloatPane = Boolean(
+        target?.closest(`[data-pane-id="${floatPaneId}"]`)
+      );
+      if (!inFloatChrome && !inFloatPane) return;
       e.preventDefault();
       e.stopPropagation();
       const step = e.deltaY < 0 ? 4 : -4;
@@ -1473,9 +2869,9 @@ export const App: React.FC = () => {
         })
       );
     };
-    el.addEventListener("wheel", onWheel, { passive: false, capture: true });
+    layer.addEventListener("wheel", onWheel, { passive: false, capture: true });
     return () => {
-      el.removeEventListener("wheel", onWheel, { capture: true });
+      layer.removeEventListener("wheel", onWheel, { capture: true });
     };
   }, [
     activeSessionId,
@@ -2010,12 +3406,111 @@ export const App: React.FC = () => {
     }, 500);
   }, []);
 
+  const dockPreviewBox = useMemo(() => {
+    if (!activeDrag || activeDrag.hover?.kind !== "pane") return null;
+    const { rect, zone } = activeDrag.hover;
+    let left = rect.left;
+    let top = rect.top;
+    let width = rect.width;
+    let height = rect.height;
+    if (zone === "left") {
+      width = Math.round(rect.width * 0.5);
+    } else if (zone === "right") {
+      const halfW = Math.round(rect.width * 0.5);
+      left = rect.left + halfW;
+      width = Math.max(0, rect.width - halfW);
+    } else if (zone === "top") {
+      height = Math.round(rect.height * 0.5);
+    } else if (zone === "bottom") {
+      const halfH = Math.round(rect.height * 0.5);
+      top = rect.top + halfH;
+      height = Math.max(0, rect.height - halfH);
+    }
+    const actionLabel =
+      zone === "center"
+        ? `Swap · ${activeDrag.label}`
+        : activeDrag.kind === "tab"
+          ? `Split ${zone[0].toUpperCase()}${zone.slice(1)} · ${activeDrag.label}`
+          : `Move ${zone[0].toUpperCase()}${zone.slice(1)} · ${activeDrag.label}`;
+    return { left, top, width, height, zone, actionLabel };
+  }, [activeDrag]);
+
+  const panePerimeterBox = useMemo(() => {
+    if (
+      activeDrag?.kind !== "pane" ||
+      activeDrag.sessionId !== activeSession.id ||
+      activeDrag.sourceTabId !== displayedTab.id
+    ) {
+      return null;
+    }
+    const leaves = collectLeafIds(displayedTab.root);
+    const isSubPane = leaves.length > 1;
+    const slot = isSubPane ? slotRects[activeDrag.paneId] : undefined;
+    if (isSubPane && slot && slot.width > 0 && slot.height > 0) {
+      const touchesTop = slot.top <= 4;
+      const overlapsStreak =
+        touchesTop &&
+        activeDrag.originStreakX >= slot.left &&
+        activeDrag.originStreakX <= slot.left + slot.width;
+      const originPct = overlapsStreak
+        ? Math.max(
+            8,
+            Math.min(
+              92,
+              ((activeDrag.originStreakX - slot.left) / slot.width) * 100
+            )
+          )
+        : 50;
+      return {
+        isSubPane: true,
+        style: {
+          left: `${slot.left}px`,
+          top: `${slot.top}px`,
+          width: `${slot.width}px`,
+          height: `${slot.height}px`,
+          "--streak-origin-pct": `${originPct.toFixed(2)}%`,
+        } as React.CSSProperties,
+      };
+    }
+    return {
+      isSubPane: false,
+      style: {
+        left: "0px",
+        top: "0px",
+        width: "100%",
+        height: "100%",
+        "--streak-origin-pct": `${activeDrag.originStreakPct.toFixed(2)}%`,
+      } as React.CSSProperties,
+    };
+  }, [
+    activeDrag,
+    activeSession.id,
+    displayedTab.id,
+    displayedTab.root,
+    slotRects,
+  ]);
+
+  const popoverTab = tabPopover
+    ? activeSession.tabs.find((t) => t.id === tabPopover.tabId) ?? null
+    : null;
+  const popoverTabIndex = popoverTab
+    ? activeSession.tabs.findIndex((t) => t.id === popoverTab.id)
+    : -1;
+  const popoverTabIdentity = popoverTab
+    ? displayedTabIdentities.get(popoverTab.id) ?? null
+    : null;
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell${activeDrag ? " is-dragging-layout" : ""}${
+        activeDrag?.kind === "pane" ? " is-pane-drag-armed" : ""
+      }`}
+    >
       {config.ambient_gradient && (
         <div className="ambient-backdrop" aria-hidden="true" />
       )}
       <header
+        ref={topbarRef}
         className="topbar"
         data-tauri-drag-region
         onDoubleClick={(e) => {
@@ -2050,7 +3545,12 @@ export const App: React.FC = () => {
 
           <div
             ref={tabsContainerRef}
-            className="topbar-tabs"
+            className={`topbar-tabs${
+              activeDrag?.kind === "pane" &&
+              activeDrag.hover?.kind === "tab-bar"
+                ? " is-drop-target"
+                : ""
+            }`}
             role="tablist"
             aria-label="Terminal tabs"
           >
@@ -2059,29 +3559,58 @@ export const App: React.FC = () => {
               const showCloseAlways = activeSession.tabs.length > 1;
               const isEditing = editingTabId === tab.id;
               const splitCount = collectLeafIds(tab.root).length;
+              const identity = displayedTabIdentities.get(tab.id);
+              const tabLabel = identity?.label ?? tab.title;
+              const tabIcon = identity?.icon ?? "terminal";
+              const cwdPrefix = identity?.cwdPrefix ?? "";
+              const fullCwd = identity?.fullCwd ?? "";
+              const isBeingDragged =
+                activeDrag?.kind === "tab" && activeDrag.tabId === tab.id;
+
+              const openTabPopoverAt = (
+                x: number,
+                y: number,
+                triggerEl?: HTMLElement | null
+              ) => {
+                setTabPopover({
+                  tabId: tab.id,
+                  x,
+                  y,
+                  triggerEl: triggerEl ?? null,
+                });
+              };
+
               return (
                 <div
                   key={tab.id}
                   className={`tab-pill${isTabActive ? " is-active" : ""}${
                     showCloseAlways ? " has-multi" : ""
-                  }`}
+                  }${isBeingDragged ? " is-dragging" : ""}`}
                 >
                   <div className="tab-pill-body">
                     {isEditing ? (
                       <div className="tab-pill-trigger is-editing">
-                        <span className="tab-pill-glyph" aria-hidden="true">
-                          <Terminal
-                            size={11}
-                            className="tab-pill-icon"
-                            aria-hidden="true"
-                          />
-                        </span>
+                        <button
+                          type="button"
+                          className="tab-pill-glyph tab-pill-glyph-btn"
+                          title="Choose tab icon"
+                          aria-label={`Choose icon for ${tabLabel}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openTabPopoverAt(r.left, r.bottom + 6);
+                          }}
+                        >
+                          {renderTabIconGlyph(tabIcon)}
+                        </button>
                         <input
                           ref={renameInputRef}
                           type="text"
                           className="tab-pill-rename-input"
                           value={editingTabDraft}
                           maxLength={48}
+                          placeholder="Auto (clear to reset)"
                           aria-label="Rename tab"
                           autoComplete="off"
                           spellCheck={false}
@@ -2117,9 +3646,33 @@ export const App: React.FC = () => {
                         role="tab"
                         aria-selected={isTabActive}
                         className="tab-pill-trigger"
-                        title={`${tab.title} · Double-click to rename`}
+                        title={
+                          fullCwd
+                            ? `${tabLabel} (${fullCwd}) · Drag to reorder or split · Double-click to rename · Right-click for icon`
+                            : `${tabLabel} · Drag to reorder or split · Double-click to rename · Right-click for icon`
+                        }
+                        onPointerDown={(e) => handleTabPointerDown(e, tab)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openTabPopoverAt(e.clientX, e.clientY, e.currentTarget);
+                        }}
                         onClick={(e) => {
+                          if (suppressNextTabClickRef.current) return;
                           if (e.detail >= 2) return;
+                          // Clicking directly on the active tab's icon chip opens the icon picker
+                          const targetEl = e.target as HTMLElement | null;
+                          if (
+                            isTabActive &&
+                            targetEl?.closest(".tab-pill-glyph")
+                          ) {
+                            const r = targetEl
+                              .closest(".tab-pill-glyph")!
+                              .getBoundingClientRect();
+                            openTabPopoverAt(r.left, r.bottom + 6, e.currentTarget);
+                            return;
+                          }
+                          setTabPopover(null);
                           if (
                             activeModal !== "none" &&
                             activeModal !== "settings"
@@ -2145,17 +3698,29 @@ export const App: React.FC = () => {
                             e.preventDefault();
                             e.stopPropagation();
                             startTabRename(tab);
+                          } else if (e.altKey && e.key === "Enter") {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const r = e.currentTarget.getBoundingClientRect();
+                            openTabPopoverAt(r.left, r.bottom + 6, e.currentTarget);
                           }
                         }}
                       >
-                        <span className="tab-pill-glyph" aria-hidden="true">
-                          <Terminal
-                            size={11}
-                            className="tab-pill-icon"
-                            aria-hidden="true"
-                          />
+                        <span
+                          className={`tab-pill-glyph${
+                            isTabActive ? " is-clickable" : ""
+                          }`}
+                          title={isTabActive ? "Click to change icon" : undefined}
+                          aria-hidden="true"
+                        >
+                          {renderTabIconGlyph(tabIcon)}
                         </span>
-                        <span className="tab-pill-label">{tab.title}</span>
+                        <span className="tab-pill-label">{tabLabel}</span>
+                        {cwdPrefix && (
+                          <span className="tab-pill-cwd" aria-hidden="true">
+                            {cwdPrefix}
+                          </span>
+                        )}
                         {splitCount > 1 && (
                           <span
                             className="tab-split-count"
@@ -2169,7 +3734,7 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       className="tab-pill-close"
-                      aria-label={`Close ${tab.title}`}
+                      aria-label={`Close ${tabLabel}`}
                       title="Close tab"
                       onClick={() => handleCloseTab(tab.id)}
                     >
@@ -2188,6 +3753,16 @@ export const App: React.FC = () => {
                 opacity: tabIndicator.ready ? 1 : 0,
               }}
             />
+            {activeDrag?.kind === "pane" &&
+              activeDrag.hover?.kind === "tab-bar" && (
+                <span
+                  className="topbar-tab-insert-marker"
+                  aria-hidden="true"
+                  style={{
+                    transform: `translate3d(${activeDrag.hover.indicatorLeft}px, 0, 0)`,
+                  }}
+                />
+              )}
           </div>
 
           <button
@@ -2241,11 +3816,17 @@ export const App: React.FC = () => {
             </button>
 
             <button
+              ref={floatBtnRef}
               type="button"
               className={`topbar-util-btn${
                 activeSession.floatingVisible ? " is-active" : ""
+              }${
+                activeDrag?.kind === "pane" &&
+                activeDrag.hover?.kind === "float-btn"
+                  ? " is-drop-hot"
+                  : ""
               }`}
-              title="Floating pane (Alt+F)"
+              title="Floating pane (Alt+F · Drop held pane here to float)"
               aria-label="Floating pane (Alt+F)"
               aria-pressed={activeSession.floatingVisible}
               onClick={handleToggleFloating}
@@ -2326,193 +3907,349 @@ export const App: React.FC = () => {
       <main className="terminal-stage" aria-label="Terminal workspace">
         {sessions.map((sess) => {
           const isSessionActive = sess.id === activeSession.id;
+          const visibleTabForSess = isSessionActive
+            ? displayedTab
+            : sess.tabs.find((t) => t.id === sess.activeTabId) ?? sess.tabs[0];
+          const visibleLeaves = collectLeafIds(visibleTabForSess.root);
+          const visibleLeafSet = new Set(visibleLeaves);
+          const isSplit = visibleLeaves.length > 1;
+
+          // Unified flat deterministically sorted pool of every pane in this session (including
+          // floatingPaneId) so moving panes across tabs, nesting splits, or promoting/swapping with
+          // Float NEVER unmounts TerminalPane or restarts its PTY/xterm buffer.
+          const allSessionPaneIds = Array.from(
+            new Set([
+              ...sess.tabs.flatMap((t) => collectLeafIds(t.root)),
+              ...(sess.floatingPaneId ? [sess.floatingPaneId] : []),
+            ])
+          ).sort();
+
+          const renderSplitSkeleton = (node: SplitNode): React.ReactNode => {
+            if (node.type === "leaf") {
+              return (
+                <div
+                  key={node.paneId}
+                  className="pane-layout-slot"
+                  data-slot-pane-id={node.paneId}
+                />
+              );
+            }
+            const firstFlex =
+              typeof node.ratio === "number" ? node.ratio : 0.5;
+            const secondFlex = Math.max(0.1, 1 - firstFlex);
+            return (
+              <div
+                key={node.id}
+                className={`split-branch ${
+                  node.direction === "horizontal"
+                    ? "is-horizontal"
+                    : "is-vertical"
+                }`}
+              >
+                <div className="split-slot-wrap" style={{ flex: firstFlex }}>
+                  {renderSplitSkeleton(node.first)}
+                </div>
+                <div className="split-divider" aria-hidden="true" />
+                <div className="split-slot-wrap" style={{ flex: secondFlex }}>
+                  {renderSplitSkeleton(node.second)}
+                </div>
+              </div>
+            );
+          };
+
           return (
             <div
               key={sess.id}
+              ref={isSessionActive ? activeSessionLayerRef : undefined}
               className="session-layer"
               style={{ display: isSessionActive ? "flex" : "none" }}
             >
-              {sess.tabs.map((tab) => {
-                const isTabActive =
-                  isSessionActive && tab.id === sess.activeTabId;
-                const leafCount = collectLeafIds(tab.root).length;
-                const isSplit = leafCount > 1;
+              <div
+                ref={isSessionActive ? activeGridRef : undefined}
+                className={`tab-pane-grid${isSplit ? " is-split-grid" : ""}`}
+              >
+                {renderSplitSkeleton(visibleTabForSess.root)}
+              </div>
 
-                const renderSplitNode = (node: SplitNode): React.ReactNode => {
-                  if (node.type === "leaf") {
-                    const isPaneActive =
-                      isTabActive &&
-                      node.paneId === tab.activePaneId &&
-                      !(sess.floatingVisible && floatingFocused);
-                    return (
-                      <TerminalPane
-                        key={node.paneId}
-                        paneId={node.paneId}
-                        config={config}
-                        isActive={isPaneActive}
-                        isVisible={isTabActive}
-                        isSplit={isSplit}
-                        onFocus={handleFocusSplitPane}
-                        onCommandEntered={handleCommandEntered}
-                        onOpenContextMenu={handleOpenContextMenu}
-                        initialCwd={sess.paneCwds?.[node.paneId] ?? null}
-                      />
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={node.id}
-                      className={`split-branch ${
-                        node.direction === "horizontal"
-                          ? "is-horizontal"
-                          : "is-vertical"
-                      }`}
-                    >
-                      {renderSplitNode(node.first)}
-                      <div className="split-divider" aria-hidden="true" />
-                      {renderSplitNode(node.second)}
-                    </div>
-                  );
-                };
+              {allSessionPaneIds.map((paneId) => {
+                const isFloatingPane = sess.floatingPaneId === paneId;
+                const isPaneVisible =
+                  isSessionActive &&
+                  (isFloatingPane
+                    ? Boolean(sess.floatingVisible)
+                    : visibleLeafSet.has(paneId));
+                const isPaneActive =
+                  isPaneVisible &&
+                  (isFloatingPane
+                    ? Boolean(sess.floatingVisible && floatingFocused)
+                    : paneId === visibleTabForSess.activePaneId &&
+                      !(sess.floatingVisible && floatingFocused));
+                const slot = isPaneVisible ? slotRects[paneId] : undefined;
+                const layoutStyle: React.CSSProperties = !isPaneVisible
+                  ? { display: "none" }
+                  : slot && slot.width > 0 && slot.height > 0
+                    ? {
+                        position: "absolute",
+                        left: `${slot.left}px`,
+                        top: `${slot.top}px`,
+                        width: `${slot.width}px`,
+                        height: `${slot.height}px`,
+                        ...(isFloatingPane
+                          ? {
+                              zIndex: "calc(var(--z-floating, 20) + 1)",
+                              borderBottomLeftRadius: "var(--radius-lg)",
+                              borderBottomRightRadius: "var(--radius-lg)",
+                              overflow: "hidden",
+                            }
+                          : {}),
+                      }
+                    : !isFloatingPane && !isSplit
+                      ? {
+                          position: "absolute",
+                          left: "0px",
+                          top: "0px",
+                          width: "100%",
+                          height: "100%",
+                        }
+                      : {
+                          position: "absolute",
+                          left: "0px",
+                          top: "0px",
+                          width: "100%",
+                          height: "100%",
+                          visibility: "hidden",
+                        };
+                const isDraggingSource =
+                  activeDrag?.kind === "pane" && activeDrag.paneId === paneId;
 
                 return (
-                  <div
-                    key={tab.id}
-                    className={`tab-pane-grid${isSplit ? " is-split-grid" : ""}`}
-                    style={{ display: isTabActive ? "flex" : "none" }}
-                  >
-                    {renderSplitNode(tab.root)}
-                  </div>
+                  <TerminalPane
+                    key={paneId}
+                    paneId={paneId}
+                    config={config}
+                    isActive={isPaneActive}
+                    isVisible={isPaneVisible}
+                    isSplit={!isFloatingPane && isSplit}
+                    isDraggingSource={isDraggingSource}
+                    layoutStyle={layoutStyle}
+                    onFocus={
+                      isFloatingPane
+                        ? handleFocusFloatingPane
+                        : handleFocusSplitPane
+                    }
+                    onCommandEntered={handleCommandEntered}
+                    onOpenContextMenu={handleOpenContextMenu}
+                    onTitleChange={handlePaneTitleChange}
+                    onPaneLongPressStart={
+                      isFloatingPane ? undefined : handlePaneLongPressStart
+                    }
+                    initialCwd={
+                      isFloatingPane
+                        ? sess.paneCwds?.[paneId] ??
+                          sess.paneCwds?.[activeTab.activePaneId] ??
+                          null
+                        : sess.paneCwds?.[paneId] ?? null
+                    }
+                  />
                 );
               })}
+
+              {isSessionActive && panePerimeterBox && (
+                <div
+                  className={`pane-perimeter-horizon is-armed${
+                    panePerimeterBox.isSubPane ? " is-subpane" : " is-stage"
+                  }`}
+                  style={panePerimeterBox.style}
+                  aria-hidden="true"
+                >
+                  <span className="perimeter-glow-edge is-top" />
+                  <span className="perimeter-glow-edge is-left" />
+                  <span className="perimeter-glow-edge is-right" />
+                  <span className="perimeter-glow-edge is-bottom" />
+                  <span className="perimeter-beam perimeter-top" />
+                  <span className="perimeter-beam perimeter-left" />
+                  <span className="perimeter-beam perimeter-right" />
+                  <span className="perimeter-beam perimeter-bottom-left" />
+                  <span className="perimeter-beam perimeter-bottom-right" />
+                </div>
+              )}
+
+              {isSessionActive && dockPreviewBox && (
+                <div
+                  className={`dock-drop-preview is-zone-${dockPreviewBox.zone}`}
+                  style={{
+                    transform: `translate3d(${dockPreviewBox.left}px, ${dockPreviewBox.top}px, 0)`,
+                    width: `${dockPreviewBox.width}px`,
+                    height: `${dockPreviewBox.height}px`,
+                  }}
+                  aria-hidden="true"
+                >
+                  <span className="dock-drop-preview-label">
+                    {dockPreviewBox.actionLabel}
+                  </span>
+                </div>
+              )}
 
               {sess.floatingPaneId &&
                 (() => {
                   const fPin = sess.floatingPin ?? "center";
                   const fSize =
                     sess.floatingSize ?? getDefaultFloatingSize(fPin);
+                  const floatSlot = isSessionActive
+                    ? slotRects[sess.floatingPaneId]
+                    : undefined;
                   return (
-                    <section
-                      ref={isSessionActive ? floatingPaneRef : undefined}
-                      data-pin={fPin}
-                      style={{ width: `${fSize.w}%`, height: `${fSize.h}%` }}
-                      className={`floating-pane-window${
-                        isSessionActive && sess.floatingVisible ? " is-open" : ""
-                      }${isFloatingResizing ? " is-resizing" : ""}`}
-                      aria-label="Floating scratchpad terminal"
-                      aria-hidden={!(isSessionActive && sess.floatingVisible)}
-                      onMouseDown={() => {
-                        if (!floatingFocused) setFloatingFocused(true);
-                      }}
-                    >
-                      <header
-                        className="floating-pane-header"
-                        onPointerDown={(e) =>
-                          handleFloatingHeaderPointerDown(e, sess.id)
+                    <>
+                      <section
+                        ref={isSessionActive ? floatingPaneRef : undefined}
+                        data-pin={fPin}
+                        style={{ width: `${fSize.w}%`, height: `${fSize.h}%` }}
+                        className={`floating-pane-window${
+                          isSessionActive && sess.floatingVisible
+                            ? " is-open"
+                            : ""
+                        }${isFloatingResizing ? " is-resizing" : ""}`}
+                        aria-label="Floating scratchpad terminal"
+                        aria-hidden={!(isSessionActive && sess.floatingVisible)}
+                        onTransitionEnd={
+                          isSessionActive ? measureSlotRects : undefined
                         }
+                        onAnimationEnd={
+                          isSessionActive ? measureSlotRects : undefined
+                        }
+                        onMouseDown={() => {
+                          if (!floatingFocused) setFloatingFocused(true);
+                        }}
                       >
-                        <div className="floating-pane-title">
-                          <AppWindow size={15} aria-hidden="true" />
-                          <span>Floating Scratchpad</span>
-                          <span className="floating-pane-hint">Alt+F</span>
-                        </div>
-                        <div className="floating-pane-actions">
-                          <button
-                            type="button"
-                            className="floating-size-pill"
-                            title="Ctrl+Scroll or drag corners to resize (click to reset)"
-                            onClick={() => handleResetFloatingSize(sess.id)}
-                          >
-                            {Math.round(fSize.w)}×{Math.round(fSize.h)}%
-                          </button>
-                          <div
-                            className="floating-pin-group"
-                            role="group"
-                            aria-label="Pin floating pane position"
-                          >
-                            {FLOATING_PIN_OPTIONS.map((opt) => {
-                              const Icon =
-                                opt.id === "top-left"
-                                  ? ArrowUpLeft
-                                  : opt.id === "top-right"
-                                  ? ArrowUpRight
-                                  : opt.id === "center"
-                                  ? CircleDot
-                                  : opt.id === "bottom-left"
-                                  ? ArrowDownLeft
-                                  : ArrowDownRight;
-                              return (
-                                <button
-                                  key={opt.id}
-                                  type="button"
-                                  className={`floating-pin-btn${
-                                    fPin === opt.id ? " is-active" : ""
-                                  }`}
-                                  title={opt.label}
-                                  aria-label={opt.label}
-                                  aria-pressed={fPin === opt.id}
-                                  onClick={() =>
-                                    handleSetFloatingPin(sess.id, opt.id)
-                                  }
-                                >
-                                  <Icon size={15} aria-hidden="true" />
-                                </button>
-                              );
-                            })}
-                          </div>
-                          <button
-                            type="button"
-                            className="floating-win-btn"
-                            aria-label="Minimize floating pane"
-                            title="Minimize (Alt+F)"
-                            onClick={handleToggleFloating}
-                          >
-                            <Minus size={15} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="floating-win-btn is-close"
-                            aria-label="Close floating pane"
-                            title="Close pane (Alt+W)"
-                            onClick={handleCloseFloating}
-                          >
-                            <X size={15} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </header>
-                      <div className="floating-pane-body">
-                        <TerminalPane
-                          paneId={sess.floatingPaneId}
-                          config={config}
-                          isActive={
-                            isSessionActive &&
-                            sess.floatingVisible &&
-                            floatingFocused
-                          }
-                          isVisible={isSessionActive && sess.floatingVisible}
-                          isSplit={false}
-                          onFocus={handleFocusFloatingPane}
-                          onCommandEntered={handleCommandEntered}
-                          onOpenContextMenu={handleOpenContextMenu}
-                          initialCwd={
-                            sess.paneCwds?.[sess.floatingPaneId] ??
-                            sess.paneCwds?.[activeTab.activePaneId] ??
-                            null
-                          }
-                        />
-                      </div>
-                      {(["nw", "ne", "sw", "se"] as const).map((corner) => (
-                        <div
-                          key={corner}
-                          className={`floating-resize-handle is-${corner}`}
+                        <header
+                          className="floating-pane-header"
                           onPointerDown={(e) =>
-                            handleFloatingResizeStart(e, sess.id, corner)
+                            handleFloatingHeaderPointerDown(e, sess.id)
                           }
-                          aria-hidden="true"
+                        >
+                          <div className="floating-pane-title">
+                            <AppWindow size={15} aria-hidden="true" />
+                            <span>Floating Scratchpad</span>
+                            <span className="floating-pane-hint">Alt+F</span>
+                          </div>
+                          <div className="floating-pane-actions">
+                            <button
+                              type="button"
+                              className="floating-size-pill"
+                              title="Ctrl+Scroll or drag corners to resize (click to reset)"
+                              onClick={() => handleResetFloatingSize(sess.id)}
+                            >
+                              {Math.round(fSize.w)}×{Math.round(fSize.h)}%
+                            </button>
+                            <div
+                              className="floating-pin-group"
+                              role="group"
+                              aria-label="Pin floating pane position"
+                            >
+                              {FLOATING_PIN_OPTIONS.map((opt) => {
+                                const Icon =
+                                  opt.id === "top-left"
+                                    ? ArrowUpLeft
+                                    : opt.id === "top-right"
+                                      ? ArrowUpRight
+                                      : opt.id === "center"
+                                        ? CircleDot
+                                        : opt.id === "bottom-left"
+                                          ? ArrowDownLeft
+                                          : ArrowDownRight;
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    className={`floating-pin-btn${
+                                      fPin === opt.id ? " is-active" : ""
+                                    }`}
+                                    title={opt.label}
+                                    aria-label={opt.label}
+                                    aria-pressed={fPin === opt.id}
+                                    onClick={() =>
+                                      handleSetFloatingPin(sess.id, opt.id)
+                                    }
+                                  >
+                                    <Icon size={15} aria-hidden="true" />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <button
+                              type="button"
+                              className="floating-win-btn"
+                              aria-label="Minimize floating pane"
+                              title="Minimize (Alt+F)"
+                              onClick={handleToggleFloating}
+                            >
+                              <Minus size={15} aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              className="floating-win-btn is-close"
+                              aria-label="Close floating pane"
+                              title="Close pane (Alt+W)"
+                              onClick={handleCloseFloating}
+                            >
+                              <X size={15} aria-hidden="true" />
+                            </button>
+                          </div>
+                        </header>
+                        <div
+                          ref={
+                            isSessionActive ? activeFloatingBodyRef : undefined
+                          }
+                          className="floating-pane-body"
+                          data-floating-slot-id={sess.floatingPaneId}
                         />
-                      ))}
-                    </section>
+                        {(["nw", "ne"] as const).map((corner) => (
+                          <div
+                            key={corner}
+                            className={`floating-resize-handle is-${corner}`}
+                            onPointerDown={(e) =>
+                              handleFloatingResizeStart(e, sess.id, corner)
+                            }
+                            aria-hidden="true"
+                          />
+                        ))}
+                      </section>
+                      {isSessionActive &&
+                        sess.floatingVisible &&
+                        floatSlot &&
+                        floatSlot.width > 0 &&
+                        floatSlot.height > 0 && (
+                          <>
+                            <div
+                              className="floating-resize-handle is-sw"
+                              style={{
+                                left: `${floatSlot.left}px`,
+                                top: `${floatSlot.top + floatSlot.height - 14}px`,
+                                bottom: "auto",
+                                zIndex: "calc(var(--z-floating, 20) + 2)",
+                              }}
+                              onPointerDown={(e) =>
+                                handleFloatingResizeStart(e, sess.id, "sw")
+                              }
+                              aria-hidden="true"
+                            />
+                            <div
+                              className="floating-resize-handle is-se"
+                              style={{
+                                left: `${floatSlot.left + floatSlot.width - 14}px`,
+                                top: `${floatSlot.top + floatSlot.height - 14}px`,
+                                right: "auto",
+                                bottom: "auto",
+                                zIndex: "calc(var(--z-floating, 20) + 2)",
+                              }}
+                              onPointerDown={(e) =>
+                                handleFloatingResizeStart(e, sess.id, "se")
+                              }
+                              aria-hidden="true"
+                            />
+                          </>
+                        )}
+                    </>
                   );
                 })()}
             </div>
@@ -2632,6 +4369,9 @@ export const App: React.FC = () => {
         </div>
         <div className="sr-only" role="status" aria-live="polite">
           {searchOpen && searchNotFound && searchQuery ? "No matches found" : ""}
+        </div>
+        <div className="sr-only" role="status" aria-live="polite">
+          {dragAnnouncement}
         </div>
         {keyMode !== "normal" && (
           <div className="keymode-pill">
@@ -2826,6 +4566,36 @@ export const App: React.FC = () => {
         })()}
       </main>
 
+      <div
+        ref={dragGhostRef}
+        className={`drag-ghost-pill${activeDrag ? " is-visible" : ""}${
+          activeDrag?.kind === "pane" ? " is-pane-ghost" : ""
+        }`}
+        aria-hidden="true"
+      >
+        {activeDrag && (
+          <>
+            <span className="drag-ghost-icon">
+              {renderTabIconGlyph(activeDrag.icon, 12, "drag-ghost-svg")}
+            </span>
+            <span className="drag-ghost-label">{activeDrag.label}</span>
+            {activeDrag.hover?.kind === "pane" && (
+              <span className="drag-ghost-hint">
+                {activeDrag.hover.zone === "center"
+                  ? "Swap"
+                  : `Split ${activeDrag.hover.zone}`}
+              </span>
+            )}
+            {activeDrag.hover?.kind === "tab-bar" && (
+              <span className="drag-ghost-hint">New Tab</span>
+            )}
+            {activeDrag.hover?.kind === "float-btn" && (
+              <span className="drag-ghost-hint">Float</span>
+            )}
+          </>
+        )}
+      </div>
+
       {activeModal === "settings" && (
         <React.Suspense fallback={null}>
           <SettingsModal
@@ -2972,6 +4742,18 @@ export const App: React.FC = () => {
             }, 24);
           }}
           onDeleteSession={(id) => {
+            const targetSess = sessionsRef.current.find((s) => s.id === id);
+            if (targetSess) {
+              const paneIds = new Set(
+                targetSess.tabs.flatMap((t) => collectLeafIds(t.root))
+              );
+              if (targetSess.floatingPaneId) {
+                paneIds.add(targetSess.floatingPaneId);
+              }
+              for (const pid of paneIds) {
+                void ptyKill(pid);
+              }
+            }
             setSessions((prev) => prev.filter((s) => s.id !== id));
           }}
           onRenameSession={handleRenameSession}
@@ -2987,6 +4769,7 @@ export const App: React.FC = () => {
           y={contextMenu.y}
           hasSelection={contextMenu.selection.length > 0}
           tuiMouseSelection={config.tui_mouse_selection}
+          isSplit={collectLeafIds(activeTab.root).length > 1}
           onCopy={() => {
             const { selection, paneId } = contextMenu;
             setContextMenu(null);
@@ -3046,6 +4829,30 @@ export const App: React.FC = () => {
             setContextMenu(null);
             handleSplit(true, "vertical");
           }}
+          onSwapWithNextPane={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            handleSwapWithNextPane(paneId);
+          }}
+          onMovePaneToNewTab={() => {
+            const { paneId } = contextMenu;
+            setContextMenu(null);
+            handleExtractPaneToTab(activeTab.id, paneId);
+          }}
+          onMovePaneToFloat={
+            contextMenu.paneId !== activeSession.floatingPaneId
+              ? () => {
+                  const { paneId } = contextMenu;
+                  setContextMenu(null);
+                  const srcTab = activeSession.tabs.find((t) =>
+                    collectLeafIds(t.root).includes(paneId)
+                  );
+                  if (srcTab) {
+                    handlePromotePaneToFloat(srcTab.id, paneId);
+                  }
+                }
+              : undefined
+          }
           onClearTerminal={() => {
             const { paneId } = contextMenu;
             setContextMenu(null);
@@ -3069,6 +4876,67 @@ export const App: React.FC = () => {
             const paneId = contextMenu.paneId;
             setContextMenu(null);
             focusActiveTerminal(paneId);
+          }}
+        />
+      )}
+      {tabPopover && popoverTab && (
+        <TabIdentityPopover
+          anchorX={tabPopover.x}
+          anchorY={tabPopover.y}
+          tabLabel={popoverTabIdentity?.label ?? popoverTab.title}
+          detectedLabel={popoverTabIdentity?.detectedLabel ?? null}
+          selectedIcon={popoverTab.icon ?? "auto"}
+          hasCustomOverrides={Boolean(
+            popoverTab.customTitle ||
+              (popoverTab.icon && popoverTab.icon !== "auto")
+          )}
+          canMergeIntoActive={
+            activeSession.tabs.length > 1 && popoverTab.id !== activeTab.id
+          }
+          canMoveLeft={popoverTabIndex > 0}
+          canMoveRight={
+            popoverTabIndex >= 0 &&
+            popoverTabIndex < activeSession.tabs.length - 1
+          }
+          onSelectIcon={(icon, keepOpen) =>
+            handleSetTabIcon(popoverTab.id, icon, keepOpen)
+          }
+          onRename={() => startTabRename(popoverTab)}
+          onResetAuto={() => handleResetTabIdentity(popoverTab.id)}
+          onMergeSplitRight={() => {
+            setTabPopover(null);
+            handleMergeTabIntoTab(
+              popoverTab.id,
+              activeTab.id,
+              activeTab.activePaneId,
+              "right"
+            );
+          }}
+          onMergeSplitDown={() => {
+            setTabPopover(null);
+            handleMergeTabIntoTab(
+              popoverTab.id,
+              activeTab.id,
+              activeTab.activePaneId,
+              "bottom"
+            );
+          }}
+          onMoveLeft={() => {
+            handleMoveTabByDelta(popoverTab.id, -1);
+            setTabPopover(null);
+          }}
+          onMoveRight={() => {
+            handleMoveTabByDelta(popoverTab.id, 1);
+            setTabPopover(null);
+          }}
+          onClose={(restoreTriggerFocus) => {
+            const trigger = tabPopover.triggerEl;
+            setTabPopover(null);
+            if (restoreTriggerFocus && trigger && trigger.isConnected) {
+              trigger.focus();
+            } else {
+              focusActiveTerminal();
+            }
           }}
         />
       )}

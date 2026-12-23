@@ -13,6 +13,7 @@ import type {
   AiResponse,
   AppConfig,
   AppUpdateState,
+  PaneRuntimeMeta,
   PtyExitPayload,
   PtyOutputPayload,
   ShellOption,
@@ -531,6 +532,26 @@ export async function ptyGetCwds(ids: string[]): Promise<Record<string, string>>
   }
 }
 
+export async function ptyGetPaneMeta(
+  ids: string[]
+): Promise<Record<string, PaneRuntimeMeta>> {
+  if (ids.length === 0) return {};
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<Record<string, PaneRuntimeMeta>>("pty_get_pane_meta", {
+        ids,
+      });
+    } catch {
+      return {};
+    }
+  }
+  if (import.meta.env.DEV) {
+    const mock = await loadPreviewMock();
+    return mock.ptyGetPaneMeta(ids);
+  }
+  return {};
+}
+
 export async function getHomeDir(): Promise<string | null> {
   if (isTauriRuntime()) {
     try {
@@ -781,4 +802,37 @@ export async function deleteAiHistoryEntry(
     return mock.deleteAiHistoryEntry(id);
   }
   return [];
+}
+
+let lastOpenedLinkKey = "";
+let lastOpenedLinkAt = -Infinity;
+
+export async function openTerminalLink(
+  paneId: string | null,
+  target: string
+): Promise<string | null> {
+  const clean = target.trim();
+  if (!clean) return null;
+  const now = performance.now();
+  const key = `${paneId ?? ""}\0${clean}`;
+  if (key === lastOpenedLinkKey && now - lastOpenedLinkAt < 120) {
+    return null;
+  }
+  lastOpenedLinkKey = key;
+  lastOpenedLinkAt = now;
+  if (isTauriRuntime()) {
+    try {
+      return await invoke<string>("open_terminal_link", {
+        paneId,
+        target: clean,
+      });
+    } catch {
+      return null;
+    }
+  }
+  if (import.meta.env.DEV) {
+    const mock = await loadPreviewMock();
+    return mock.openTerminalLink(paneId, clean);
+  }
+  return null;
 }

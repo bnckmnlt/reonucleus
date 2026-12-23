@@ -455,14 +455,12 @@ pub fn looks_like_binary_image(bytes: &[u8]) -> bool {
         || bytes.iter().take(512).any(|&b| b == 0)
 }
 
-#[cfg(any(unix, test))]
 fn decode_hex_pair(hi: u8, lo: u8) -> Option<u8> {
     let h = (hi as char).to_digit(16)?;
     let l = (lo as char).to_digit(16)?;
     Some(((h << 4) | l) as u8)
 }
 
-#[cfg(any(unix, test))]
 fn percent_decode_utf8(input: &str) -> String {
     let raw = input.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
@@ -1409,6 +1407,530 @@ if ([Windows.Forms.Clipboard]::ContainsImage()) {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedLinkTarget {
+    WebUrl(String),
+    Directory(PathBuf),
+    SafeFile(PathBuf),
+    RevealInFileBrowser(PathBuf),
+}
+
+const MAX_LINK_TARGET_BYTES: usize = 4096;
+
+const REVEAL_ONLY_EXTENSIONS: &[&str] = &[
+    "exe",
+    "msi",
+    "msp",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
+    "bat",
+    "cmd",
+    "com",
+    "scr",
+    "pif",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "cpl",
+    "msc",
+    "reg",
+    "lnk",
+    "url",
+    "scf",
+    "ps1",
+    "psm1",
+    "jar",
+    "jnlp",
+    "pyw",
+    "chm",
+    "diagcab",
+    "gadget",
+    "library-ms",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "iso",
+    "vhdx",
+    "appimage",
+    "desktop",
+    "run",
+    "bin",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "command",
+    "csh",
+    "ksh",
+    "dash",
+    "ash",
+    "tcsh",
+    "nu",
+    "pl",
+    "rb",
+    "php",
+    "scpt",
+    "applescript",
+    "pkg",
+    "dmg",
+    "deb",
+    "rpm",
+    "elf",
+    "dll",
+    "so",
+    "dylib",
+];
+
+#[cfg(unix)]
+const SAFE_EXEC_BYPASS_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "jsx", "mjs", "cjs", "py", "go", "java", "kt", "c", "cc", "cpp", "h", "hpp",
+    "md", "txt", "json", "toml", "yaml", "yml", "html", "htm", "css", "scss", "svg", "png", "jpg",
+    "jpeg", "webp", "gif", "pdf", "log", "csv", "xml", "lock", "sql",
+];
+
+fn strip_ascii_prefix_ignore_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    if input.len() >= prefix.len()
+        && input.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        Some(&input[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+fn unsafe_uri_scheme_colon(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+        return None;
+    }
+    let colon = bytes.iter().position(|&b| b == b':')?;
+    // Match [A-Za-z][A-Za-z0-9+.-]{1,15}: (excludes single-letter Windows drives like C:\).
+    if !(2..=16).contains(&colon) {
+        return None;
+    }
+    if bytes[1..colon]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        Some(colon)
+    } else {
+        None
+    }
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+#[cfg(windows)]
+fn strip_windows_file_uri_leading_slash(path: &str) -> &str {
+    if path.starts_with('/') && is_windows_drive_path(&path[1..]) {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+fn strip_line_col_suffix(input: &str) -> Option<&str> {
+    let bytes = input.as_bytes();
+    let mut end = bytes.len();
+    let mut stripped = false;
+    for _ in 0..2 {
+        let rest = &bytes[..end];
+        let Some(colon) = rest.iter().rposition(|&b| b == b':') else {
+            break;
+        };
+        if colon == 0 || (colon == 1 && rest[0].is_ascii_alphabetic()) {
+            break;
+        }
+        let digits = &rest[colon + 1..];
+        if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        end = colon;
+        stripped = true;
+    }
+    stripped.then(|| &input[..end])
+}
+
+fn is_unc_like_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && matches!(bytes[0], b'/' | b'\\') && matches!(bytes[1], b'/' | b'\\')
+}
+
+fn expand_and_join_path(
+    raw: &str,
+    base_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if is_unc_like_path(raw) {
+        return Err("UNC network paths are not supported".to_string());
+    }
+    if raw.len() >= 2
+        && raw.as_bytes()[0].is_ascii_alphabetic()
+        && raw.as_bytes()[1] == b':'
+        && !is_windows_drive_path(raw)
+    {
+        return Err("Drive-relative paths are not supported".to_string());
+    }
+    if raw == "~" {
+        return home_dir
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "Home directory is unavailable".to_string());
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        let home = home_dir.ok_or_else(|| "Home directory is unavailable".to_string())?;
+        // Trim extra leading separators so `~//attacker/share` cannot bypass UNC rejection via join().
+        let clean = rest.trim_start_matches(['/', '\\']);
+        return Ok(if clean.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(clean)
+        });
+    }
+    let path = Path::new(raw);
+    if path.is_absolute() || is_windows_drive_path(raw) {
+        return Ok(path.to_path_buf());
+    }
+    let base = base_dir
+        .or(home_dir)
+        .ok_or_else(|| "Cannot resolve relative path without a working directory".to_string())?;
+    Ok(base.join(path))
+}
+
+fn lowercase_extension(path: &Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+}
+
+fn should_reveal_only(path: &Path, meta: &std::fs::Metadata) -> bool {
+    let real_path = std::fs::canonicalize(path).ok();
+    let link_ext = lowercase_extension(path);
+    let real_ext = real_path.as_deref().and_then(lowercase_extension);
+
+    if link_ext
+        .as_deref()
+        .is_some_and(|e| REVEAL_ONLY_EXTENSIONS.contains(&e))
+        || real_ext
+            .as_deref()
+            .is_some_and(|e| REVEAL_ONLY_EXTENSIONS.contains(&e))
+    {
+        return true;
+    }
+
+    #[cfg(windows)]
+    if link_ext.as_deref() == Some("py") || real_ext.as_deref() == Some("py") {
+        return true;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            let ext_for_exec = if real_path.is_some() {
+                real_ext.as_deref()
+            } else {
+                link_ext.as_deref()
+            };
+            let is_safe_ext = ext_for_exec.is_some_and(|e| SAFE_EXEC_BYPASS_EXTENSIONS.contains(&e));
+            if !is_safe_ext {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+
+    false
+}
+
+fn resolve_existing_candidate(
+    raw: &str,
+    allow_fragment_strip: bool,
+    base_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<(PathBuf, std::fs::Metadata), String> {
+    let primary = expand_and_join_path(raw, base_dir, home_dir)?;
+    if let Ok(meta) = std::fs::metadata(&primary) {
+        return Ok((primary, meta));
+    }
+
+    let mut fallbacks: Vec<&str> = Vec::with_capacity(3);
+    if allow_fragment_strip {
+        if let Some((before_hash, _)) = raw.split_once('#') {
+            if !before_hash.is_empty() {
+                fallbacks.push(before_hash);
+                if let Some(stripped) = strip_line_col_suffix(before_hash) {
+                    fallbacks.push(stripped);
+                }
+            }
+        }
+    }
+    if let Some(stripped) = strip_line_col_suffix(raw) {
+        fallbacks.push(stripped);
+    }
+
+    for candidate_str in fallbacks {
+        let candidate = expand_and_join_path(candidate_str, base_dir, home_dir)?;
+        if let Ok(meta) = std::fs::metadata(&candidate) {
+            return Ok((candidate, meta));
+        }
+    }
+
+    Err("Target file or directory does not exist".to_string())
+}
+
+pub fn classify_and_resolve_link(
+    raw_target: &str,
+    base_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+) -> Result<ResolvedLinkTarget, String> {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty() {
+        return Err("Empty link target".to_string());
+    }
+    if trimmed.len() > MAX_LINK_TARGET_BYTES {
+        return Err("Link target is too long".to_string());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("Link target contains invalid control characters".to_string());
+    }
+
+    if let Some(after_scheme) = strip_ascii_prefix_ignore_case(trimmed, "https://")
+        .or_else(|| strip_ascii_prefix_ignore_case(trimmed, "http://"))
+    {
+        if trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+        {
+            return Err("URL contains invalid characters".to_string());
+        }
+        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() || authority.starts_with(['\'', '@', ':', '\\']) {
+            return Err("URL is missing a host".to_string());
+        }
+        let host_part = authority.rsplit('@').next().unwrap_or("");
+        if host_part.is_empty() || host_part.starts_with(':') {
+            return Err("URL is missing a host".to_string());
+        }
+        return Ok(ResolvedLinkTarget::WebUrl(trimmed.to_string()));
+    }
+
+    let is_file_uri = strip_ascii_prefix_ignore_case(trimmed, "file:").is_some();
+    let path_str = if is_file_uri {
+        let rest = if let Some(after_lh) = strip_ascii_prefix_ignore_case(trimmed, "file://localhost")
+        {
+            if !after_lh.starts_with('/') {
+                return Err("Only local file:// URLs are supported".to_string());
+            }
+            after_lh
+        } else if let Some(after_slashes) = strip_ascii_prefix_ignore_case(trimmed, "file://") {
+            if !after_slashes.starts_with('/') {
+                return Err("Only local file:// URLs are supported".to_string());
+            }
+            after_slashes
+        } else {
+            return Err("Only local file:// URLs are supported".to_string());
+        };
+        let without_query_or_frag = rest.split(['?', '#']).next().unwrap_or(rest);
+        let decoded = percent_decode_utf8(without_query_or_frag);
+        if decoded.is_empty() || decoded.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("Invalid file:// target".to_string());
+        }
+        if is_unc_like_path(&decoded) {
+            return Err("UNC network paths are not supported".to_string());
+        }
+        #[cfg(windows)]
+        let decoded = strip_windows_file_uri_leading_slash(&decoded).to_string();
+        decoded
+    } else {
+        if let Some(colon) = unsafe_uri_scheme_colon(trimmed) {
+            // Allow dotted filenames with :line(:col)? suffix (e.g. main.rs:42) only if they exist locally.
+            let is_existing_dotted_file_ref = trimmed.as_bytes()[..colon].contains(&b'.')
+                && strip_line_col_suffix(trimmed).is_some_and(|stem| {
+                    stem.len() == colon
+                        && expand_and_join_path(stem, base_dir, home_dir)
+                            .is_ok_and(|p| std::fs::metadata(p).is_ok())
+                });
+            if !is_existing_dotted_file_ref {
+                return Err("Unsupported URI scheme".to_string());
+            }
+        }
+        trimmed.to_string()
+    };
+
+    let (resolved_path, meta) =
+        resolve_existing_candidate(&path_str, !is_file_uri, base_dir, home_dir)?;
+    if meta.is_dir() {
+        return Ok(ResolvedLinkTarget::Directory(resolved_path));
+    }
+    if meta.is_file() {
+        if should_reveal_only(&resolved_path, &meta) {
+            return Ok(ResolvedLinkTarget::RevealInFileBrowser(resolved_path));
+        }
+        return Ok(ResolvedLinkTarget::SafeFile(resolved_path));
+    }
+    Err("Unsupported target file type".to_string())
+}
+
+#[cfg(unix)]
+fn spawn_unix_opener(arg: &std::ffi::OsStr) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let child = match Command::new("xdg-open")
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Command::new("gio")
+            .arg("open")
+            .arg(arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to open link with gio: {e}"))?,
+        Err(err) => return Err(format!("Failed to open link with xdg-open: {err}")),
+    };
+    // Reap opener process asynchronously so clicking links never leaves <defunct> zombies.
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_resolved_target(target: &ResolvedLinkTarget) -> Result<String, String> {
+    match target {
+        ResolvedLinkTarget::WebUrl(url) => {
+            spawn_unix_opener(std::ffi::OsStr::new(url))?;
+            Ok("url".to_string())
+        }
+        ResolvedLinkTarget::Directory(path) => {
+            spawn_unix_opener(path.as_os_str())?;
+            Ok("directory".to_string())
+        }
+        ResolvedLinkTarget::SafeFile(path) => {
+            spawn_unix_opener(path.as_os_str())?;
+            Ok("file".to_string())
+        }
+        ResolvedLinkTarget::RevealInFileBrowser(path) => {
+            let dir = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(path);
+            spawn_unix_opener(dir.as_os_str())?;
+            Ok("reveal".to_string())
+        }
+    }
+}
+
+#[cfg(windows)]
+fn open_resolved_target(target: &ResolvedLinkTarget) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    match target {
+        ResolvedLinkTarget::Directory(path) => {
+            let win_path = path.to_string_lossy().replace('/', "\\");
+            Command::new("explorer.exe")
+                .arg(win_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to open directory: {e}"))?;
+            Ok("directory".to_string())
+        }
+        ResolvedLinkTarget::RevealInFileBrowser(path) => {
+            let win_path = path.to_string_lossy().replace('/', "\\").replace('"', "");
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{win_path}\""))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to reveal file: {e}"))?;
+            Ok("reveal".to_string())
+        }
+        ResolvedLinkTarget::WebUrl(url) => {
+            Command::new("powershell.exe")
+                .env("REONUCLEUS_OPEN_TARGET", url)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Process -FilePath $env:REONUCLEUS_OPEN_TARGET",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to open URL: {e}"))?;
+            Ok("url".to_string())
+        }
+        ResolvedLinkTarget::SafeFile(path) => {
+            Command::new("powershell.exe")
+                .env("REONUCLEUS_OPEN_TARGET", path.as_os_str())
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Process -FilePath $env:REONUCLEUS_OPEN_TARGET",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Failed to open file: {e}"))?;
+            Ok("file".to_string())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn open_terminal_link(
+    state: tauri::State<'_, crate::pty::PtyManager>,
+    pane_id: Option<String>,
+    target: String,
+) -> Result<String, String> {
+    let cwd_sources = pane_id
+        .as_deref()
+        .and_then(|id| state.snapshot_session_cwd_sources(id));
+    tauri::async_runtime::spawn_blocking(move || {
+        let base_dir = cwd_sources
+            .as_ref()
+            .and_then(|(pid, osc_cwd)| crate::pty::resolve_cwd_from_sources(*pid, osc_cwd));
+        let home_dir = dirs::home_dir();
+        let resolved =
+            classify_and_resolve_link(&target, base_dir.as_deref(), home_dir.as_deref())?;
+        open_resolved_target(&resolved)
+    })
+    .await
+    .map_err(|e| format!("open link task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1588,5 +2110,188 @@ mod tests {
         assert!(selection_has_ai_cli_markers("  ○ Thought for 12.4s"));
         assert!(selection_has_ai_cli_markers("  ⏺ Read(src/App.tsx)\n  ⎿  20 lines"));
         assert!(!selection_has_ai_cli_markers("  echo first\n    echo second  \n  git status"));
+    }
+
+    #[test]
+    fn classifies_web_urls_and_rejects_malformed_or_dangerous_targets() {
+        assert_eq!(
+            classify_and_resolve_link("https://example.com/docs?a=1#top", None, None),
+            Ok(ResolvedLinkTarget::WebUrl(
+                "https://example.com/docs?a=1#top".to_string()
+            ))
+        );
+        assert_eq!(
+            classify_and_resolve_link("  HTTP://127.0.0.1:3000/test  ", None, None),
+            Ok(ResolvedLinkTarget::WebUrl(
+                "HTTP://127.0.0.1:3000/test".to_string()
+            ))
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "http://",
+            "https:///no-host",
+            "http://\"quoted\"",
+            "http://example.com/has space",
+            "http://example.com/<tag>",
+            "http://@example.com",
+            "https://example.com\nnewline",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "vbscript:msgbox(1)",
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=foo",
+            "shell:startup",
+            "ssh://example.com",
+            "tel:12345",
+            "file://attacker.com/share/a",
+            "file://localhost.attacker.com/share/a",
+            "file:/tmp/foo",
+            "file:////attacker.com/share",
+            "file:///%2f%2fattacker.com/share",
+            "file:///%5cattacker/share/a",
+            "file:///tmp/bad%00name",
+            "\\\\attacker\\share\\file.txt",
+            "//attacker/share/file.txt",
+            "/\\attacker\\share\\file.txt",
+            "\\/attacker/share/file.txt",
+        ] {
+            assert!(
+                classify_and_resolve_link(bad, None, None).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let too_long = format!("https://example.com/{}", "a".repeat(4096));
+        assert!(classify_and_resolve_link(&too_long, None, None).is_err());
+    }
+
+    #[test]
+    fn resolves_local_files_dirs_line_suffixes_and_reveal_rules() {
+        let base = env::temp_dir().join(format!(
+            "warp-term-link-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub = base.join("sub");
+        let home_dir = base.join("home");
+        let docs_dir = home_dir.join("docs");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&docs_dir).unwrap();
+
+        let tsx_file = sub.join("app.tsx");
+        let spaced_file = base.join("my notes.md");
+        let dotted_file = base.join("main.rs");
+        let exe_file = base.join("installer.exe");
+        let sh_file = base.join("run.sh");
+        let js_file = base.join("script.js");
+        let jar_file = base.join("tool.jar");
+
+        fs::write(&tsx_file, "export const x = 1;\n").unwrap();
+        fs::write(&spaced_file, "# hello\n").unwrap();
+        fs::write(&dotted_file, "fn main() {}\n").unwrap();
+        fs::write(&exe_file, "mz").unwrap();
+        fs::write(&sh_file, "#!/bin/sh\n").unwrap();
+        fs::write(&js_file, "console.log(1)\n").unwrap();
+        fs::write(&jar_file, "pk").unwrap();
+        let command_file = base.join("launcher.command");
+        let deb_file = base.join("pkg.deb");
+        fs::write(&command_file, "#!/bin/sh\n").unwrap();
+        fs::write(&deb_file, "deb").unwrap();
+
+        #[cfg(unix)]
+        let file_uri = format!(
+            "file://{}/my%20notes.md?line=1#L10-L20",
+            base.to_string_lossy()
+        );
+        #[cfg(windows)]
+        let file_uri = format!(
+            "file:///{}/my%20notes.md?line=1#L10-L20",
+            base.to_string_lossy().replace('\\', "/")
+        );
+        assert_eq!(
+            classify_and_resolve_link(&file_uri, None, None),
+            Ok(ResolvedLinkTarget::SafeFile(spaced_file.clone()))
+        );
+
+        assert_eq!(
+            classify_and_resolve_link("sub/app.tsx:42:10", Some(&base), Some(&home_dir)),
+            Ok(ResolvedLinkTarget::SafeFile(tsx_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link("main.rs:12", Some(&base), Some(&home_dir)),
+            Ok(ResolvedLinkTarget::SafeFile(dotted_file.clone()))
+        );
+        assert!(classify_and_resolve_link("fake.scheme:12", Some(&base), Some(&home_dir)).is_err());
+
+        assert_eq!(
+            classify_and_resolve_link("~/docs", None, Some(&home_dir)),
+            Ok(ResolvedLinkTarget::Directory(docs_dir.clone()))
+        );
+        assert!(classify_and_resolve_link("~//attacker/share", None, Some(&home_dir)).is_err());
+
+        assert_eq!(
+            classify_and_resolve_link(exe_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(exe_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link(sh_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(sh_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link(js_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(js_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link(jar_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(jar_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link(command_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(command_file.clone()))
+        );
+        assert_eq!(
+            classify_and_resolve_link(deb_file.to_str().unwrap(), None, None),
+            Ok(ResolvedLinkTarget::RevealInFileBrowser(deb_file.clone()))
+        );
+        assert!(classify_and_resolve_link("C:relative.txt", Some(&base), Some(&home_dir)).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let extless_bin = base.join("mybin");
+            let exec_md = base.join("README.md");
+            let spoof_link = base.join("innocent.txt");
+            fs::write(&extless_bin, "#!/bin/sh\n").unwrap();
+            fs::write(&exec_md, "# ntfs exec bit\n").unwrap();
+            fs::set_permissions(&extless_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&exec_md, fs::Permissions::from_mode(0o755)).unwrap();
+            std::os::unix::fs::symlink(&sh_file, &spoof_link).unwrap();
+
+            assert_eq!(
+                classify_and_resolve_link(extless_bin.to_str().unwrap(), None, None),
+                Ok(ResolvedLinkTarget::RevealInFileBrowser(extless_bin))
+            );
+            assert_eq!(
+                classify_and_resolve_link(exec_md.to_str().unwrap(), None, None),
+                Ok(ResolvedLinkTarget::SafeFile(exec_md))
+            );
+            assert_eq!(
+                classify_and_resolve_link(spoof_link.to_str().unwrap(), None, None),
+                Ok(ResolvedLinkTarget::RevealInFileBrowser(spoof_link))
+            );
+        }
+
+        assert_eq!(
+            strip_line_col_suffix("C:\\Users\\dev\\app.ts:42:10"),
+            Some("C:\\Users\\dev\\app.ts")
+        );
+        assert_eq!(strip_line_col_suffix("C:42"), None);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

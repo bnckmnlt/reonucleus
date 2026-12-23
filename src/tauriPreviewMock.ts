@@ -5,6 +5,7 @@ import type {
   AiResponse,
   AppConfig,
   AppUpdateState,
+  PaneRuntimeMeta,
   PtyExitPayload,
   PtyOutputPayload,
   ShellOption,
@@ -23,6 +24,8 @@ type ExitListener = (payload: PtyExitPayload) => void;
 const previewOutputListeners = new Set<OutputListener>();
 const previewExitListeners = new Set<ExitListener>();
 const previewBuffers = new Map<string, string>();
+const previewCwds = new Map<string, string>();
+const previewFgApps = new Map<string, string | null>();
 const previewInstallListeners = new Set<
   (payload: ToolInstallProgressPayload) => void
 >();
@@ -322,12 +325,29 @@ export function loadHistory(): string[] {
 
 export function ptySpawn(id: string, rows: number, cols: number): void {
   previewBuffers.set(id, "");
+  if (!previewCwds.has(id)) {
+    previewCwds.set(id, "/home/user/repos/warp-term");
+  }
+  previewFgApps.set(id, null);
   window.setTimeout(() => {
     emitPreviewOutput(
       id,
       `\x1b[2mReonucleus v${__APP_VERSION__} · ${cols}×${rows} · Ctrl+R history · Alt+A AI · Alt+, settings\x1b[0m\r\n${PROMPT}`
     );
   }, 16);
+}
+
+export function ptyGetPaneMeta(
+  ids: string[]
+): Record<string, PaneRuntimeMeta> {
+  const out: Record<string, PaneRuntimeMeta> = {};
+  for (const id of ids) {
+    out[id] = {
+      cwd: previewCwds.get(id) ?? "/home/user/repos/warp-term",
+      fg_process: previewFgApps.get(id) ?? null,
+    };
+  }
+  return out;
 }
 
 export function getHomeDir(): string {
@@ -344,9 +364,48 @@ export function ptyWrite(id: string, data: string): void {
       if (cmd === "clear") {
         emitPreviewOutput(id, "\x1b[2J\x1b[H" + PROMPT);
       } else if (cmd === "exit") {
-        emitPreviewOutput(id, "logout\r\n");
-        emitPreviewExit(id);
-        return;
+        if (previewFgApps.get(id)) {
+          previewFgApps.set(id, null);
+          emitPreviewOutput(id, "\x1b]0;\x07" + PROMPT);
+        } else {
+          emitPreviewOutput(id, "logout\r\n");
+          emitPreviewExit(id);
+          return;
+        }
+      } else if (/^(?:agy|claude|codex|nano|nvim|vim|htop|btop|lazygit)(?:\s|$)/i.test(cmd)) {
+        const appToken = cmd.split(/\s+/)[0].toLowerCase();
+        previewFgApps.set(id, appToken);
+        emitPreviewOutput(
+          id,
+          `\x1b]0;${appToken}\x07\x1b[1;36m● ${appToken}\x1b[0m session active (Ctrl+C or 'exit' to return)\r\n`
+        );
+      } else if (/^cd(?:\s+(.+))?$/.test(cmd)) {
+        const rawDir = cmd.replace(/^cd\s*/, "").trim().replace(/^['"]|['"]$/g, "");
+        const cur = previewCwds.get(id) ?? "/home/user/repos/warp-term";
+        let nextDir = "/home/user";
+        if (!rawDir || rawDir === "~") {
+          nextDir = "/home/user";
+        } else if (rawDir.startsWith("~/")) {
+          nextDir = `/home/user/${rawDir.slice(2)}`;
+        } else if (rawDir.startsWith("/")) {
+          nextDir = rawDir;
+        } else {
+          const parts = cur.split("/").filter(Boolean);
+          for (const seg of rawDir.split("/")) {
+            if (!seg || seg === ".") continue;
+            if (seg === "..") parts.pop();
+            else parts.push(seg);
+          }
+          nextDir = `/${parts.join("/")}`;
+        }
+        previewCwds.set(id, nextDir);
+        const pretty = nextDir.startsWith("/home/user")
+          ? `~${nextDir.slice("/home/user".length)}`
+          : nextDir;
+        emitPreviewOutput(
+          id,
+          `\x1b[1;34m${pretty}\x1b[0m \x1b[32mmain\x1b[0m \x1b[1;35m❯\x1b[0m `
+        );
       } else if (cmd === "ls" || cmd === "ls -la") {
         emitPreviewOutput(
           id,
@@ -354,7 +413,10 @@ export function ptyWrite(id: string, data: string): void {
             PROMPT
         );
       } else if (cmd === "pwd") {
-        emitPreviewOutput(id, "/home/user/repos/warp-term\r\n" + PROMPT);
+        emitPreviewOutput(
+          id,
+          `${previewCwds.get(id) ?? "/home/user/repos/warp-term"}\r\n` + PROMPT
+        );
       } else if (cmd.startsWith("git status")) {
         emitPreviewOutput(
           id,
@@ -381,7 +443,8 @@ export function ptyWrite(id: string, data: string): void {
     } else if (ch === "\x03") {
       buf = "";
       previewBuffers.set(id, "");
-      emitPreviewOutput(id, "^C\r\n" + PROMPT);
+      previewFgApps.set(id, null);
+      emitPreviewOutput(id, "\x1b]0;\x07^C\r\n" + PROMPT);
     } else if (ch >= " ") {
       buf += ch;
       previewBuffers.set(id, buf);
@@ -392,11 +455,14 @@ export function ptyWrite(id: string, data: string): void {
 
 export function ptyKill(id: string): void {
   previewBuffers.delete(id);
+  previewCwds.delete(id);
+  previewFgApps.delete(id);
 }
 
 export function ptyRestart(id: string): void {
   previewBuffers.set(id, "");
-  emitPreviewOutput(id, `\x1b[2J\x1b[H${PROMPT}`);
+  previewFgApps.set(id, null);
+  emitPreviewOutput(id, `\x1b]0;\x07\x1b[2J\x1b[H${PROMPT}`);
 }
 
 export function listenPtyOutput(handler: OutputListener): () => void {
@@ -622,4 +688,27 @@ export function deleteAiHistoryEntry(id?: string | null): AiHistoryEntry[] {
   const next = readPreviewAiHistory().filter((item) => item.id !== id);
   writePreviewAiHistory(next);
   return next;
+}
+
+export function openTerminalLink(
+  paneId: string | null,
+  target: string
+): string | null {
+  if (!target.trim()) return null;
+  if (typeof window !== "undefined") {
+    const win = window as unknown as {
+      __reonucleusOpenedLinks?: Array<{
+        paneId: string | null;
+        target: string;
+        timestamp: number;
+      }>;
+    };
+    const links = win.__reonucleusOpenedLinks ?? [];
+    links.push({ paneId, target, timestamp: Date.now() });
+    if (links.length > 20) {
+      links.splice(0, links.length - 20);
+    }
+    win.__reonucleusOpenedLinks = links;
+  }
+  return "mock-opened";
 }

@@ -18,12 +18,36 @@ export type AiMode = "enhance" | "cmd" | "ask";
 
 export type SplitDirection = "horizontal" | "vertical";
 
+export type TabIconId =
+  | "auto"
+  | "terminal"
+  | "sparkles"
+  | "bot"
+  | "cpu"
+  | "code"
+  | "file-edit"
+  | "file-code"
+  | "git-branch"
+  | "activity"
+  | "container"
+  | "server"
+  | "folder"
+  | "flame";
+
+export type DockZone = "left" | "right" | "top" | "bottom" | "center";
+
+export interface PaneRuntimeMeta {
+  cwd?: string | null;
+  fg_process?: string | null;
+}
+
 export type SplitNode =
   | { type: "leaf"; paneId: string }
   | {
       type: "split";
       id: string;
       direction: SplitDirection;
+      ratio?: number;
       first: SplitNode;
       second: SplitNode;
     };
@@ -145,6 +169,8 @@ export interface PtyExitPayload {
 export interface TerminalTab {
   id: string;
   title: string;
+  customTitle?: boolean;
+  icon?: TabIconId;
   root: SplitNode;
   activePaneId: string;
 }

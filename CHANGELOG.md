@@ -4,6 +4,22 @@ All notable changes to **Reonucleus** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.13] - 2026-12-23
+
+### Added
+- **Browser-Style Draggable Tabs, Multi-Split Docking &amp; `480ms` Hold-to-Drag Panes**: Drag tabs horizontally in `.topbar` to reorder (with directional midpoint `computeTabReorderIndex` preventing oscillation across asymmetric tab widths) or downward onto `.terminal-stage` to dock into any pane&apos;s Left / Right / Top / Bottom split zone (`computeDockZone`, `dockSubtreeAtPane`), resize nested splits interactively via `.split-divider` (`ratio` clamped `[0.15, 0.85]`, double-click resets `50/50`), and hold left-click stationary (`< 4px`) for `480ms` inside any main terminal pane to swap panes (`swapLeavesInTree`), re-tile, extract to a new tab, or move to the unified multi-pane Floating Scratchpad (`Alt+F`)—paired with single-pointer WCAG 2.5.7 menu actions in `TerminalContextMenu` and `TabIdentityPopover`.
+- **Dynamic Foreground App Tab Identity, Custom Icon Popover &amp; Right-Side Directory Badge**: Off-thread `pty_get_pane_meta` (`src-tauri/src/pty.rs`) inspects foreground PTY process groups on Linux (`tcgetpgrp` / `/proc/<pid>/stat` `tpgid`, `/proc/<fg>/comm` &amp; `cmdline`, plus `node`/`python`/`npx`/`uv` wrapper children) and child process trees on Windows (`CreateToolhelp32Snapshot`) alongside OSC titles to auto-label and iconify tabs for 35+ CLI tools (`agy` &rarr; `Antigravity`, `claude` &rarr; `Claude`, `codex` &rarr; `Codex`, `gemini` &rarr; `Gemini`, `ollama` &rarr; `Ollama`, `nano` &rarr; `Nano`, `nvim` &rarr; `Neovim`, `lazygit`, `btop`, `docker`, `cargo`, etc.), with a 14-icon `TabIdentityPopover` (right-click tab or click icon badge) and a compact right-faded working-directory badge (`[Icon] [Tab Name] [Directory] [Split Count]`).
+- **`Ctrl+Click` Web Link, File &amp; Directory Opener**: Added `@xterm/xterm` `ILinkProvider` (`extractTerminalLinksFromLine`) and OSC 8 `Ctrl+Click` (`Cmd+Click` on macOS) activation (`open_terminal_link` in `src-tauri/src/tools.rs`) to open `http(s)://` URLs in the default browser, directories in the system file manager, and local/workspace-relative files (`:line:col` / `#L10` suffixes stripped automatically) in their default app across Linux and Windows.
+
+### Changed
+- **Scoped Per-Pane Horizon Ember Glow &amp; Native-Hz (`60–360 Hz`) Drag Pipeline**: Scoped `.pane-perimeter-horizon.is-armed` inside `.session-layer` (strictly below `.topbar`) to highlight only the active stage (`.is-stage`) or held split pane (`.is-subpane`) via four `14px` `.perimeter-glow-edge` linear-gradient strips and a finite `horizon-ember-ignite` (`forwards`) animation; pre-mounted `.drag-ghost-pill` under `.app-shell` (outside `<main class="terminal-stage">` `contain: content`) with synchronous `translate3d` pointer updates, edge-anchored `DragLayoutCache` bounds, `rAF`-coalesced floating corner resize, and paused metadata polling during active drags.
+
+### Fixed
+- **Hold-to-Drag vs. Drag-and-Hold Copy Compatibility &amp; Inactive-Tab Rename Stability**: Cancelled the `480ms` hold timer on `>= 4px` pointer movement or `term.onSelectionChange` so drag-and-hold copy selection never arms pane drag, while dispatching a guarded synthetic `mouseup` when hold-drag arms to prevent xterm.js selection leakage; guarded `TerminalPane` `rAF` `term.focus()` against `.tab-pill-rename-input` and pre-checked `tabIndicatorRef` / `slotRectsRef` before `useLayoutEffect` state updates to prevent React 18 nested update loops when double-clicking inactive tabs.
+
+### Security
+- **Hardened `open_terminal_link` Target Classification &amp; Executable Reveal Guard**: Enforced a `4 KB` cap and control-byte rejection, blocked arbitrary URI schemes (`javascript:`, `ms-msdt:`, remote `file://host/`), UNC paths (`\\server\share`, `//server/share`, `~//server/share`), and drive-relative paths, opened URLs without `cmd.exe` shell parsing (`ShellExecuteW` on Windows; `xdg-open`/`gio` with zombie reaping on Linux), revealed executables/scripts/shortcuts/installers and Unix `0o111` binaries (checked across both symlink and `canonicalize()` target extensions) in the file manager instead of executing them, and enforced `TabIconId` allowlists, split `ratio` clamping, and `<= 64` deduped IDs / `8 KB` `/proc` cmdline caps in `pty_get_pane_meta`.
+
 ## [0.3.12] - 2026-12-21
 
 ### Changed
@@ -204,6 +220,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - **Initial Cross-Platform Release (`0.1.0`–`0.1.3`)**: Built Reonucleus from scratch with Rust + Tauri v2 + React 18 + `@xterm/xterm` 5.5 for Linux and Windows—featuring nested binary-split tiling, Zellij-style chord modes, `ui-sdk.dev × Warp` glassmorphic UI, Split Nucleus branding, auto-detected shell selector, clipboard image paste, and persistent renameable workspaces.
 
+[0.3.13]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.12...v0.3.13
 [0.3.12]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.11...v0.3.12
 [0.3.11]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.10...v0.3.11
 [0.3.10]: https://github.com/bnckmnlt/reonucleus/compare/v0.3.9...v0.3.10

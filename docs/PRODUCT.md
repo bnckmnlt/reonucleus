@@ -1,6 +1,6 @@
 # Reonucleus Product Overview &amp; Usage Guide
 
-**Reonucleus** is a compact (~5.3 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5** (`@xterm/addon-canvas` 2D texture-atlas renderer).
+**Reonucleus** is a compact (~5.5 MB), native cross-platform smart terminal for **Linux** and **Windows**, built with **Rust**, **Tauri v2**, **React 18**, and **`@xterm/xterm` 5.5** (`@xterm/addon-canvas` 2D texture-atlas renderer).
 
 It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling with a Warp-inspired translucent ambient interface (`ui-sdk.dev × Warp`), native AI-CLI interoperability (`agy`, `claude`, `codex`), subscription-free local AI assistance (`ollama` + `qwen3:1.7b`), and cryptographically verified in-app updates.
 
@@ -17,8 +17,10 @@ It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling 
 
 ## 2. Window Chrome, Tabs &amp; Persistent Workspaces
 
-### Frameless Title Bar &amp; Shell Selector
-- A single `44px` draggable frameless header hosts the smooth-fade **Workspace switcher** (`Ctrl+Shift+O`), sculpted borderless **Horizon Tabs** (`Alt+T`, `Alt+←` / `Alt+→`, inline rename via `Double-click` or `F2` with `132px` ellipsis truncation, GPU-accelerated sliding horizon light-streak indicator, and backward `5 → 4 → 3 → 2 → 1` focus on tab close), quick actions (**Split**, **Float**, **AI**, **Settings**), and native window controls.
+### Frameless Title Bar, Dynamic Tab Identity &amp; Shell Selector
+- A single `44px` draggable frameless header hosts the smooth-fade **Workspace switcher** (`Ctrl+Shift+O`), sculpted borderless **Horizon Tabs** (`Alt+T`, `Alt+←` / `Alt+→`, inline rename via `Double-click` or `F2` with ellipsis truncation, GPU-accelerated sliding horizon light-streak indicator, and backward `5 → 4 → 3 → 2 → 1` focus on tab close), quick actions (**Split**, **Float**, **AI**, **Settings**), and native window controls.
+- **Auto-Detected Foreground App Identity &amp; Custom Icon Popover**: When no custom override is set, tabs automatically adapt their title and icon to the active foreground CLI/app (`agy` &rarr; **Antigravity**, `claude` &rarr; **Claude**, `codex` &rarr; **Codex**, `gemini` &rarr; **Gemini**, `ollama` &rarr; **Ollama**, `nano` &rarr; **Nano**, `nvim` &rarr; **Neovim**, `lazygit`, `btop`, `docker`, `cargo`, etc.) and revert cleanly to `Shell N` at the prompt. Right-click any tab (or click its `18×18px` icon badge) to open the 14-icon **Tab Identity Popover** (`Auto` + 13 semantic icons), **Rename Tab (`F2`)**, **Reset Name &amp; Icon to Auto**, dock into the active tab, or reorder left/right.
+- **Right-Side Faded Directory Badge**: Each tab renders `[Icon] [Tab Name] [Directory] [Split Count]`, showing the active pane&apos;s compact working directory (`~`, `~/repo`, `~/…/leaf`) to the right of the tab name with subtle opacity and a right-edge fade so the shell/app name stays primary.
 - Auto-detected shell profiles are selectable in **Settings (`Alt+,`) → Shell &amp; AI**:
   - **Windows**: PowerShell 7 (`pwsh`), Windows PowerShell, Git Bash (when detected), WSL, and Command Prompt (`cmd`).
   - **Linux**: Bash, Zsh, Fish, and Nushell.
@@ -34,6 +36,8 @@ It pairs Zellij/Omakub-style keyboard ergonomics and nested binary-split tiling 
 Reonucleus models every tab as a true binary split tree (rather than flattening splits into rows/columns):
 
 - **Direct Splits &amp; Focus**: `Alt+N` splits the focused pane to the **right**; `Alt+Shift+N` splits the focused pane **down**; `Alt+H` / `Alt+L` focus the previous / next split pane; `Alt+W` closes the active pane (or floating scratchpad); `Ctrl+D` sends EOF to close the active shell (and exits the app cleanly when closing the final pane).
+- **Draggable Tabs, Interactive Dividers &amp; Multi-Split Docking**: Drag any tab horizontally in the top bar to reorder smoothly without midpoint oscillation across uneven tab widths, or drag downward onto the terminal stage to dock vertically or horizontally onto any pane&apos;s Left / Right / Top / Bottom split zone. Drag any `.split-divider` handle to adjust split ratios (`15%–85%`, persisted per workspace) or double-click a divider to reset `50/50`.
+- **`480ms` Hold-to-Drag Panes with Scoped Horizon Glow**: Hold left-click stationary (`< 4px`, with no active text selection) anywhere inside a main terminal pane for `480ms` to arm pane dragging—lighting up a scoped horizon ember glow around **only** the active stage or held split pane (strictly below the top bar). Drag onto another pane&apos;s center to swap positions, onto an edge to re-tile, onto the tab bar to extract into a new tab, or onto **Float** to move into the floating scratchpad. Moving `>= 4px` before `480ms` or selecting text cancels the hold timer so drag-and-hold copy selection remains 100% intact, and single-pointer equivalents are always available via the tab and pane context menus.
 - **Zellij-Style Pane Chord Mode (`Ctrl+P`)**:
   - `n` / `r` — Split right
   - `d` — Split down
@@ -97,7 +101,8 @@ Reonucleus is tested specifically for daily workflows inside terminal coding age
 - **Context-Aware AI CLI Copy Sanitization vs. Verbatim Terminal Copy**: When copying inside AI CLIs (`agy`, `claude`, `codex`, `gemini`, `aider`, `goose`, `opencode`, `qwen`, `cline`), Reonucleus automatically strips TUI chrome—outer `│`/`┃` box borders, `(ctrl+o to expand)` / `(ctrl+r to expand)` hints, full-width horizontal rules, and leading/trailing padding—while preserving fenced ```` ``` ```` code-block indentation. Copying from plain shells or editors (`vim`, `nano`) remains 100% verbatim.
 - **Drag-Scroll &amp; TUI Selection Retention**: Highlight text smoothly across scrollback boundaries and retain selections even inside mouse-tracking TUIs.
 - **Deadlock-Free Copy/Paste Across All Pairs**: Supports terminal&rarr;terminal, terminal&rarr;CLI, CLI&rarr;terminal, and CLI&rarr;CLI copy/paste cleanly on Wayland, X11, and Windows without clipboard stalls.
-- **Ubuntu-Style Right-Click Menu**: **Copy**, **Paste**, **Enhance in AI…**, **Copy Visible Screen**, **Select All**, **Mouse Selection in CLI Apps**, **Find in Terminal…**, **Split Right** / **Split Down**, **Clear Terminal**, **Force Reset Pane**, and **Close Pane**.
+- **Ubuntu-Style Right-Click Menu**: **Copy**, **Paste**, **Enhance in AI…**, **Copy Visible Screen**, **Select All**, **Mouse Selection in CLI Apps**, **Find in Terminal…**, **Split Right** / **Split Down**, **Swap with Next Pane**, **Move Pane to New Tab**, **Move Pane to Floating**, **Clear Terminal**, **Force Reset Pane**, and **Close Pane**.
+- **`Ctrl+Click` Web Link, File &amp; Directory Opener**: Hold `Ctrl` (`Cmd` on macOS) and click any `http(s)://` URL, `file://` URI, absolute/tilde path, workspace-relative path (`src/App.tsx:42`, `README.md#L10`), or directory (`scripts/`) in terminal output or OSC 8 hyperlinks. Web URLs open in your default browser, directories open in your system file manager, safe files open in their default application, and executables/scripts/shortcuts are safely **revealed in the file manager** instead of executed.
 - **Native Image Paste &amp; File Drag-and-Drop**: Press `Ctrl+V`, `Ctrl+Shift+V`, or **Right-Click → Paste** with a screenshot on the clipboard (or drag an image/file onto the pane) to save a private `0o600` temp PNG (capped at 20 MB, auto-pruned after 24h) and pass its path cleanly to AI CLIs and shells.
 
 ---

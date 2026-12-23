@@ -1,7 +1,7 @@
 <div align="center">
   <img src="./.design/logo/reonucleus-horizontal.svg" alt="Reonucleus" width="340" />
 
-  <p><strong>Compact (~5.3 MB) native Rust + Tauri v2 smart terminal with nested binary-split tiling, adaptive high-refresh smooth scrolling, subscription-free local AI, and SHA-256 verified self-updates across Linux and Windows.</strong></p>
+  <p><strong>Compact (~5.5 MB) native Rust + Tauri v2 smart terminal with nested binary-split tiling, adaptive high-refresh smooth scrolling, subscription-free local AI, and SHA-256 verified self-updates across Linux and Windows.</strong></p>
 
   <p>
     <a href="https://github.com/bnckmnlt/reonucleus/actions/workflows/release.yml"><img src="https://github.com/bnckmnlt/reonucleus/actions/workflows/release.yml/badge.svg" alt="Release CI" /></a>
@@ -27,13 +27,13 @@
 
 Modern developer workflows bounce constantly between nested splits, long AI coding CLI sessions (`agy`, `claude`, `codex`), fuzzy directory jumps, and quick shell prompts—yet most terminals force a trade-off between heavyweight Electron apps or bare-bones emulators that need manual tmux/Zellij wiring on Linux and break on Windows.
 
-**Reonucleus** ships as a single portable ~5.3 MB native binary with zero Electron bloat, pairing Rust PTY speed with first-class cross-platform overlays and local AI out of the box:
+**Reonucleus** ships as a single portable ~5.5 MB native binary with zero Electron bloat, pairing Rust PTY speed with first-class cross-platform overlays and local AI out of the box:
 
 | Capability | Traditional Terminal Setup | Reonucleus |
 | :--- | :--- | :--- |
 | **PTY Engine &amp; Display Sync** | Fixed-cadence redraws, Electron RAM overhead, or OS-specific PTY quirks | Native Rust `portable-pty` (Unix PTY &amp; Windows ConPTY) + `@xterm/addon-canvas` 2D texture-atlas rendering with FNV-1a row-level dirty-span diffing &amp; row-batched clipping, zero-copy UTF-8 bursts (`0ms` interactive echo, `128 KiB` burst batching), bounded `512`-slot FIFO input queue, and native `30–360 Hz` display refresh-rate matching |
-| **Scrolling &amp; AI-CLI Ergonomics** | Broken emoji column drift (`12` vs `2`), choppy trackpad scroll, and TUI box-border copy clutter | Unicode 15 width tables + $O(N)$ DEC Mode `2026` sync frames, fractional `rAF`-coalesced smooth scrolling, context-aware AI CLI copy sanitization (verbatim in plain shells/`vim`/`nano`), deadlock-free Wayland/X11/Windows clipboard, and native image paste &amp; drag-and-drop |
-| **Tiling &amp; Workspaces** | External `tmux`/Zellij config drift across Linux and Windows | Built-in nested binary-split tiling (`Alt+N` / `Alt+Shift+N`, `Ctrl+P` Pane &amp; `Ctrl+Shift+T` Tab chords), Lock Mode (`Ctrl+G`), resizable corner-pinnable floating scratchpad (`Alt+F`), and persistent renameable workspaces (`Ctrl+Shift+O`) with per-pane directory recovery |
+| **Scrolling &amp; AI-CLI Ergonomics** | Broken emoji column drift (`12` vs `2`), choppy trackpad scroll, and TUI box-border copy clutter | Unicode 15 width tables + $O(N)$ DEC Mode `2026` sync frames, fractional `rAF`-coalesced smooth scrolling, `Ctrl+Click` web link, file (`:line`), and directory opening, context-aware AI CLI copy sanitization (verbatim in plain shells/`vim`/`nano`), deadlock-free Wayland/X11/Windows clipboard, and native image paste &amp; drag-and-drop |
+| **Tiling &amp; Workspaces** | External `tmux`/Zellij config drift across Linux and Windows | Built-in nested binary-split tiling (`Alt+N` / `Alt+Shift+N`, `Ctrl+P` Pane &amp; `Ctrl+Shift+T` Tab chords), browser-style tab drag-to-split &amp; `480ms` hold-to-drag pane docking/swapping with interactive split dividers, auto-detected foreground CLI tab names &amp; icons (`agy` &rarr; `Antigravity`, `claude` &rarr; `Claude`, `nano` &rarr; `Nano`) with right-side faded directory badges, Lock Mode (`Ctrl+G`), resizable corner-pinnable floating scratchpad (`Alt+F`), and persistent renameable workspaces (`Ctrl+Shift+O`) with per-pane directory recovery |
 | **Instant Overlays &amp; Search** | Slow uncached `$HOME` walks or external popup tools that break on Windows | Full 5,000-line scrollback search (`Ctrl+Shift+F`), metadata-cached `Ctrl+R` history, `Alt+Z` `zoxide`, and shared single-pass `$HOME` dir/file overlays (`Alt+C` / `Ctrl+T`) with zero-allocation keystroke filtering |
 | **Local AI &amp; Self-Updates** | Requires paid API subscriptions and manual binary upgrades | Subscription-free local `ollama` (`qwen3:1.7b`) AI Command Bar (`Alt+A`) with private `0o600` secret-redacted **History** (`Ctrl+Shift+H`), headless background Tool Setup TUI, and FIPS 180-4 SHA-256 verified self-updates (`Settings → About`) |
 
@@ -42,8 +42,8 @@ Modern developer workflows bounce constantly between nested splits, long AI codi
 ## Core Terminal Workflows
 
 1. **First-Run Headless Tool Setup** — Launch Reonucleus and let the minimizable background TUI monitor configure `ollama` + `qwen3:1.7b`, `starship`, `zoxide`, and `fzf` automatically with zero interactive installer popups.
-2. **Shell Selection &amp; Persistent Workspaces** — Start freshly in `~/` on launch, pick your preferred auto-detected shell (Bash, Zsh, Fish, Nushell, PowerShell 7, Windows PowerShell, Git Bash, WSL, or `cmd`), or jump into a saved workspace (`Ctrl+Shift+O`) that restores tabs, split geometry, and each pane&apos;s last directory.
-3. **Nested Split Tiling, Chord Modes &amp; Floating Scratchpad** — Carve nested binary splits (`Alt+N` / `Alt+Shift+N` or `Ctrl+P` chord mode), toggle **Lock Mode (`Ctrl+G`)** when forwarding all shortcuts to full-screen TUIs, or pop open the corner-pinnable `Alt+F` scratchpad.
+2. **Shell Selection, Dynamic Tab Identity &amp; Persistent Workspaces** — Start freshly in `~/` on launch, pick your preferred auto-detected shell (Bash, Zsh, Fish, Nushell, PowerShell 7, Windows PowerShell, Git Bash, WSL, or `cmd`), watch tabs automatically update their name, icon (`Antigravity`, `Claude`, `Codex`, `Nano`, `Neovim`, etc.), and right-side faded directory badge (or customize icons via right-click), and jump into saved workspaces (`Ctrl+Shift+O`) that restore tabs, split geometry, and each pane&apos;s last directory.
+3. **Nested Split Tiling, Drag-to-Split, Chord Modes &amp; Floating Scratchpad** — Carve nested binary splits via shortcuts (`Alt+N` / `Alt+Shift+N`, `Ctrl+P`), browser-style tab drag-to-split docking, or `480ms` stationary hold-to-drag pane swapping with scoped per-pane horizon glow; resize dividers interactively; `Ctrl+Click` URLs, local files (`:line`), or directories to open them safely; toggle **Lock Mode (`Ctrl+G`)** for full-screen TUIs; or pop open the corner-pinnable `Alt+F` scratchpad.
 4. **Instant Fuzzy Navigation &amp; Full-Scrollback Search** — Search 5,000 lines of scrollback (`Ctrl+Shift+F`), pull previous commands (`Ctrl+R`), hop to recent `zoxide` folders (`Alt+Z`) or any `$HOME` folder (`Alt+C`), and insert file paths (`Ctrl+T`) without leaving the terminal.
 5. **AI Command Bar &amp; AI-CLI Interoperability** — Hit `Alt+A` (or right-click selected output &rarr; **Enhance in AI…**) to enhance prompts, generate shell commands, or debug errors locally; copy cleanly from `agy`, `claude`, and `codex` without TUI chrome; and paste screenshots or drag files directly into any pane.
 6. **Customization &amp; Atomic In-App Updates** — Tune 8 WCAG AA themes, opacity, Nerd Fonts, and portable JSON shortcuts in **Settings (`Alt+,`)**, and stay current with SHA-256 verified updates under **Settings &rarr; About**.
@@ -67,7 +67,9 @@ Configure providers anytime in **Settings (`Alt+,`) &rarr; Shell &amp; AI**:
 | :--- | :--- |
 | `Ctrl+Shift+F` | Search full 5,000-line scrollback output (regex &amp; case toggles) |
 | `Alt+T` / `Alt+←` `Alt+→` | New tab / Switch tabs |
-| `Double-click tab` / `F2` | Rename tab inline (persisted with workspace, auto-truncated) |
+| `Double-click tab` / `F2` / `Right-click tab` | Rename tab inline or open the 14-icon tab identity &amp; docking popover (auto-detects active CLI/app) |
+| `Drag tab` / `Hold pane (480ms)` | Reorder tabs, dock vertical/horizontal multi-splits, swap split panes, extract tab, or move to Float |
+| `Ctrl+Click` (`Cmd+Click`) | Open web URLs in default browser, directories in file manager, and local files (`:line:col`) safely |
 | `Alt+N` / `Alt+Shift+N` | Split right / Split down |
 | `Alt+H` / `Alt+L` | Focus previous / next split pane |
 | `Alt+W` | Close active pane (or floating scratchpad) |
@@ -98,17 +100,17 @@ Configure providers anytime in **Settings (`Alt+,`) &rarr; Shell &amp; AI**:
 React 18 + TypeScript Desktop UI (Vite 6 + @xterm/xterm 5.5 + CanvasAddon + FitAddon + SearchAddon)
   ├── Frameless Shell & Split Layout     (src/App.tsx, src/treeUtils.ts, src/themes.ts, src/shortcuts.ts)
   ├── Interactive Terminal Canvas        (src/components/TerminalPane.tsx, src/unicode15.ts — CanvasAddon, Unicode 15 & Mode 2026)
-  ├── Floating Navigation & AI Overlays  (QuickOverlay.tsx, AiCommandBar.tsx, TerminalContextMenu.tsx, Select.tsx)
+  ├── Floating Navigation & AI Overlays  (QuickOverlay.tsx, AiCommandBar.tsx, TerminalContextMenu.tsx, TabIdentityPopover.tsx, Select.tsx)
   ├── Lazy-Loaded Desktop Modals & Guard (SettingsModal.tsx, OnboardingModal.tsx, ErrorBoundary.tsx)
   └── Typed Dual-Runtime IPC Bridge      (src/tauriBridge.ts + DEV-only tree-shaken src/tauriPreviewMock.ts)
         │
         ▼
-Tauri v2 Native Rust Core (src-tauri/src/ — ~5.3 MB LTO-stripped release binary)
+Tauri v2 Native Rust Core (src-tauri/src/ — ~5.5 MB LTO-stripped release binary)
   ├── main.rs         (Tauri v2 command router, WindowEvent::Destroyed teardown, --set-default/--restore-default flags)
-  ├── pty.rs          (portable-pty Unix PTY / Windows ConPTY, bounded FIFO writer, 0ms/128 KiB coalescer, guarded killpg/taskkill)
+  ├── pty.rs          (portable-pty Unix PTY / Windows ConPTY, bounded FIFO writer, 0ms/128 KiB coalescer, pty_get_pane_meta, guarded killpg/taskkill)
   ├── ai.rs           (Local Ollama HTTP/CLI + agy/claude backends, prompt modes & model validation)
   ├── ai_history.rs   (Mutex-serialized atomic 0o600 ai_history.json, O(n) 512 KB cap, PEM/JWT/token/kv secret redaction)
-  ├── tools.rs        (30s TTL PATH/shell caches, Ollama manifest check, Wayland/X11/Windows clipboard & 0o600 image paste)
+  ├── tools.rs        (30s TTL PATH/shell caches, Ollama manifest check, open_terminal_link, Wayland/X11/Windows clipboard & 0o600 image paste)
   ├── installer.rs    (Headless Linux & PowerShell 5.1+ installer, TUI events, SHA-256 IPv4 OCI & GitHub archive verifier)
   ├── updater.rs      (Pure-Rust FIPS 180-4 SHA-256 verifier, ELF/PE header guard, atomic swap & terminal-only relaunch)
   ├── history.rs      (Metadata-cached 2 MB tail history, zoxide, 15s shared single-pass $HOME walker)
@@ -163,7 +165,7 @@ npm ci
 npm run check
 
 # Build frontend + fat-LTO Rust release binary and atomically install to ~/.local/bin/reonucleus
-npm run install:local       # Production fat-LTO binary (~5.3 MB)
+npm run install:local       # Production fat-LTO binary (~5.5 MB)
 npm run install:local:fast  # Fast thin-LTO binary for local iteration
 ```
 

@@ -1,11 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  AppWindow,
+  ArrowLeftRight,
   Check,
   ClipboardPaste,
   Columns2,
   Copy,
   Eraser,
+  ExternalLink,
   FileText,
   RotateCcw,
   Rows2,
@@ -20,6 +23,7 @@ interface TerminalContextMenuProps {
   y: number;
   hasSelection: boolean;
   tuiMouseSelection: boolean;
+  isSplit?: boolean;
   onCopy: () => void;
   onPaste: () => void;
   onEnhanceInAi: () => void;
@@ -29,6 +33,9 @@ interface TerminalContextMenuProps {
   onFind: () => void;
   onSplitRight: () => void;
   onSplitDown: () => void;
+  onSwapWithNextPane?: () => void;
+  onMovePaneToNewTab?: () => void;
+  onMovePaneToFloat?: () => void;
   onClearTerminal: () => void;
   onResetPane: () => void;
   onClosePane: () => void;
@@ -42,6 +49,7 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   y,
   hasSelection,
   tuiMouseSelection,
+  isSplit = false,
   onCopy,
   onPaste,
   onEnhanceInAi,
@@ -51,6 +59,9 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
   onFind,
   onSplitRight,
   onSplitDown,
+  onSwapWithNextPane,
+  onMovePaneToNewTab,
+  onMovePaneToFloat,
   onClearTerminal,
   onResetPane,
   onClosePane,
@@ -250,6 +261,42 @@ export const TerminalContextMenu: React.FC<TerminalContextMenuProps> = ({
         <span className="terminal-ctx-label">Split Down</span>
         <span className="terminal-ctx-shortcut">Alt+Shift+N</span>
       </button>
+
+      {isSplit && onSwapWithNextPane && (
+        <button
+          type="button"
+          role="menuitem"
+          className="terminal-ctx-item"
+          onClick={onSwapWithNextPane}
+        >
+          <ArrowLeftRight size={15} className="terminal-ctx-icon" aria-hidden="true" />
+          <span className="terminal-ctx-label">Swap with Next Pane</span>
+        </button>
+      )}
+
+      {isSplit && onMovePaneToNewTab && (
+        <button
+          type="button"
+          role="menuitem"
+          className="terminal-ctx-item"
+          onClick={onMovePaneToNewTab}
+        >
+          <ExternalLink size={15} className="terminal-ctx-icon" aria-hidden="true" />
+          <span className="terminal-ctx-label">Move Pane to New Tab</span>
+        </button>
+      )}
+
+      {onMovePaneToFloat && (
+        <button
+          type="button"
+          role="menuitem"
+          className="terminal-ctx-item"
+          onClick={onMovePaneToFloat}
+        >
+          <AppWindow size={15} className="terminal-ctx-icon" aria-hidden="true" />
+          <span className="terminal-ctx-label">Move Pane to Floating</span>
+        </button>
+      )}
 
       <button
         type="button"

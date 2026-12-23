@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferRange, type ILink } from "@xterm/xterm";
 import { CanvasAddon } from "@xterm/addon-canvas";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
@@ -12,6 +12,7 @@ import {
   accumulateWheelLines,
   computeRefreshTimings,
   diffRowRangeByHash,
+  extractTerminalLinksFromLine,
   isAiCliLaunchCommand,
   isAiCliTitle,
   sanitizeCliCopyTextJs,
@@ -22,6 +23,7 @@ import {
 import {
   isTauriRuntime,
   onFileDrop,
+  openTerminalLink,
   ptyCopyText,
   ptyPaste,
   ptyResize,
@@ -72,6 +74,17 @@ type XtermInternal = {
     };
     coreMouseService?: {
       activeEncoding?: string;
+    };
+    linkifier?: {
+      currentLink?: {
+        link?: {
+          text?: string;
+          range?: IBufferRange;
+        };
+      };
+    };
+    _oscLinkService?: {
+      getLinkData?: (linkId: number) => { uri?: string } | undefined;
     };
   };
 };
@@ -489,16 +502,55 @@ export function pasteIntoTerminal(id: string): Promise<void> {
   return pasteFromClipboard(id);
 }
 
+export function cancelTerminalPointerSelection(id: string): void {
+  const entry = terminalRegistry.get(id);
+  if (!entry) return;
+  entry.sel.isPointerSelecting = false;
+  entry.sel.hasDragged = false;
+  entry.sel.pendingTuiBeforeLines = null;
+  entry.sel.tuiBoundaryDir = 0;
+  clearRetainedSelection(entry.sel);
+  entry.term.clearSelection();
+}
+
+export function getRegisteredTerminalTitle(id: string): string {
+  return terminalRegistry.get(id)?.title ?? "";
+}
+
 interface TerminalPaneProps {
   paneId: string;
   config: AppConfig;
   isActive: boolean;
   isVisible: boolean;
   isSplit: boolean;
+  isDraggingSource?: boolean;
+  layoutStyle?: React.CSSProperties;
   onFocus: (paneId: string) => void;
   onCommandEntered: (paneId: string, cmd: string) => void;
   onOpenContextMenu: (x: number, y: number, paneId: string) => void;
+  onTitleChange?: (paneId: string, title: string) => void;
+  onPaneLongPressStart?: (
+    paneId: string,
+    clientX: number,
+    clientY: number
+  ) => void;
   initialCwd?: string | null;
+}
+
+function areLayoutStylesEqual(
+  a?: React.CSSProperties,
+  b?: React.CSSProperties
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.display === b.display &&
+    a.left === b.left &&
+    a.top === b.top &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.position === b.position
+  );
 }
 
 function areTerminalPanePropsEqual(
@@ -510,10 +562,14 @@ function areTerminalPanePropsEqual(
     prev.isActive !== next.isActive ||
     prev.isVisible !== next.isVisible ||
     prev.isSplit !== next.isSplit ||
+    Boolean(prev.isDraggingSource) !== Boolean(next.isDraggingSource) ||
+    !areLayoutStylesEqual(prev.layoutStyle, next.layoutStyle) ||
     (prev.initialCwd ?? null) !== (next.initialCwd ?? null) ||
     prev.onFocus !== next.onFocus ||
     prev.onCommandEntered !== next.onCommandEntered ||
-    prev.onOpenContextMenu !== next.onOpenContextMenu
+    prev.onOpenContextMenu !== next.onOpenContextMenu ||
+    prev.onTitleChange !== next.onTitleChange ||
+    prev.onPaneLongPressStart !== next.onPaneLongPressStart
   ) {
     return false;
   }
@@ -643,9 +699,13 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   isActive,
   isVisible,
   isSplit,
+  isDraggingSource = false,
+  layoutStyle,
   onFocus,
   onCommandEntered,
   onOpenContextMenu,
+  onTitleChange,
+  onPaneLongPressStart,
   initialCwd,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -661,6 +721,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   const onFocusRef = useRef(onFocus);
   const onCommandEnteredRef = useRef(onCommandEntered);
   const onOpenContextMenuRef = useRef(onOpenContextMenu);
+  const onTitleChangeRef = useRef(onTitleChange);
+  const onPaneLongPressStartRef = useRef(onPaneLongPressStart);
   const shellRef = useRef(config.shell);
   const initialCwdRef = useRef(initialCwd ?? null);
   initialCwdRef.current = initialCwd ?? null;
@@ -669,6 +731,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
   onFocusRef.current = onFocus;
   onCommandEnteredRef.current = onCommandEntered;
   onOpenContextMenuRef.current = onOpenContextMenu;
+  onTitleChangeRef.current = onTitleChange;
+  onPaneLongPressStartRef.current = onPaneLongPressStart;
   shellRef.current = config.shell;
   tuiMouseSelectionRef.current = config.tui_mouse_selection;
 
@@ -709,6 +773,28 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       scrollback: 5000,
       macOptionIsMeta: true,
       theme: presetTheme,
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate: (event, text) => {
+          if (
+            (event.ctrlKey || event.metaKey) &&
+            /^(https?|file):\/\//i.test(text.trim())
+          ) {
+            void openTerminalLink(paneId, text);
+          }
+        },
+        hover: (_event, text) => {
+          if (!/^(https?|file):\/\//i.test(text.trim())) {
+            host.classList.remove("is-ctrl-held");
+          }
+        },
+        leave: (event) => {
+          host.classList.toggle(
+            "is-ctrl-held",
+            Boolean(event.ctrlKey || event.metaKey)
+          );
+        },
+      },
     });
     term.unicode.register(UNICODE_15_PROVIDER);
     term.unicode.activeVersion = "15";
@@ -723,6 +809,188 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         return false;
       }
     );
+
+    const resolveLinksForBufferRow = (bufferLineNumber: number): ILink[] => {
+      const buf = term.buffer.active;
+      const row0 = bufferLineNumber - 1;
+      if (row0 < 0 || row0 >= buf.length) return [];
+
+      let startRow = row0;
+      while (
+        startRow > 0 &&
+        row0 - startRow < 8 &&
+        buf.getLine(startRow)?.isWrapped
+      ) {
+        startRow -= 1;
+      }
+      let endRow = row0;
+      while (
+        endRow + 1 < buf.length &&
+        endRow - row0 < 8 &&
+        buf.getLine(endRow + 1)?.isWrapped
+      ) {
+        endRow += 1;
+      }
+
+      const cell = buf.getNullCell();
+      const parts: string[] = [];
+      const rowMap: number[] = [];
+      const colMap: number[] = [];
+      const widthMap: number[] = [];
+
+      for (let r = startRow; r <= endRow; r += 1) {
+        const line = buf.getLine(r);
+        if (!line) continue;
+        const nextRowWrapped =
+          r < endRow && Boolean(buf.getLine(r + 1)?.isWrapped);
+        const row1Based = r + 1;
+        const rowStartIdx = rowMap.length;
+        const cols = Math.min(term.cols, line.length);
+        for (let x = 0; x < cols; x += 1) {
+          line.getCell(x, cell);
+          const w = cell.getWidth();
+          if (w === 0) continue;
+          // Skip empty padding cell left at cols - 1 before a wrapped 2-column glyph
+          if (nextRowWrapped && x === cols - 1 && cell.getCode() === 0) {
+            continue;
+          }
+          const chars = cell.getChars() || " ";
+          const cellWidth = Math.max(1, w);
+          parts.push(chars);
+          for (let k = 0; k < chars.length; k += 1) {
+            rowMap.push(row1Based);
+            colMap.push(x + 1);
+            widthMap.push(cellWidth);
+          }
+        }
+        if (r === endRow) {
+          while (
+            rowMap.length > rowStartIdx &&
+            parts.length > 0 &&
+            parts[parts.length - 1] === " "
+          ) {
+            parts.pop();
+            rowMap.pop();
+            colMap.pop();
+            widthMap.pop();
+          }
+        }
+      }
+
+      const logicalText = parts.join("");
+      if (!logicalText) return [];
+      const matches = extractTerminalLinksFromLine(logicalText);
+      if (matches.length === 0) return [];
+
+      const links: ILink[] = [];
+      for (const match of matches) {
+        const startIdx = match.startIndex;
+        const lastIdx = match.endIndex - 1;
+        if (startIdx < 0 || lastIdx < startIdx || lastIdx >= rowMap.length) {
+          continue;
+        }
+        const startY = rowMap[startIdx];
+        const endY = rowMap[lastIdx];
+        if (bufferLineNumber < startY || bufferLineNumber > endY) {
+          continue;
+        }
+        const range: IBufferRange = {
+          start: { x: colMap[startIdx], y: startY },
+          end: { x: colMap[lastIdx] + widthMap[lastIdx] - 1, y: endY },
+        };
+        links.push({
+          range,
+          text: match.text,
+          activate: (event, text) => {
+            if (event.ctrlKey || event.metaKey) {
+              void openTerminalLink(paneId, text);
+            }
+          },
+        });
+      }
+      return links;
+    };
+
+    const linkProviderDisposable = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        callback(resolveLinksForBufferRow(bufferLineNumber));
+      },
+    });
+
+    const rangeCoversCell = (
+      range: IBufferRange,
+      col1Based: number,
+      row1Based: number
+    ): boolean => {
+      const { start, end } = range;
+      if (row1Based < start.y || row1Based > end.y) return false;
+      if (start.y === end.y) {
+        return col1Based >= start.x && col1Based <= end.x;
+      }
+      return (
+        (row1Based === start.y && col1Based >= start.x) ||
+        (row1Based > start.y && row1Based < end.y) ||
+        (row1Based === end.y && col1Based <= end.x)
+      );
+    };
+
+    const findLinkAtClientPoint = (
+      clientX: number,
+      clientY: number
+    ): string | null => {
+      const screenEl = host.querySelector<HTMLElement>(".xterm-screen");
+      if (!screenEl || term.cols <= 0 || term.rows <= 0) return null;
+      const rect = screenEl.getBoundingClientRect();
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        clientX < rect.left ||
+        clientX > rect.right ||
+        clientY < rect.top ||
+        clientY > rect.bottom
+      ) {
+        return null;
+      }
+
+      const buf = term.buffer.active;
+      const col1Based =
+        Math.floor((clientX - rect.left) / (rect.width / term.cols)) + 1;
+      const row1Based =
+        Math.floor((clientY - rect.top) / (rect.height / term.rows)) +
+        buf.viewportY +
+        1;
+      if (col1Based < 1 || col1Based > term.cols) return null;
+
+      const core = (term as unknown as XtermInternal)._core;
+      const hoveredLink = core?.linkifier?.currentLink?.link;
+      if (
+        hoveredLink?.text &&
+        hoveredLink.range &&
+        rangeCoversCell(hoveredLink.range, col1Based, row1Based)
+      ) {
+        return hoveredLink.text;
+      }
+
+      // Direct OSC 8 cell check so stationary-cursor Ctrl+Click works before mousemove
+      const rawLine = (
+        buf.getLine(row1Based - 1) as unknown as {
+          _extendedAttrs?: Record<number, { urlId?: number } | undefined>;
+        } | null
+      )?._extendedAttrs;
+      const oscUrlId = rawLine?.[col1Based - 1]?.urlId;
+      if (oscUrlId) {
+        const oscUri = core?._oscLinkService?.getLinkData?.(oscUrlId)?.uri;
+        if (oscUri) return oscUri;
+      }
+
+      const links = resolveLinksForBufferRow(row1Based);
+      for (const link of links) {
+        if (rangeCoversCell(link.range, col1Based, row1Based)) {
+          return link.text;
+        }
+      }
+      return null;
+    };
 
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
@@ -948,6 +1216,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
 
     const titleDisposable = term.onTitleChange((nextTitle) => {
       entry.title = nextTitle;
+      onTitleChangeRef.current?.(paneId, nextTitle);
     });
 
     let restoringSelection = false;
@@ -972,9 +1241,30 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       }
     };
 
+    const LONG_PRESS_MOVE_SLOP_PX = 4;
+    let isPaneDragActive = false;
+    let ignoringSyntheticMouseUp = false;
+    let longPressTimerId: number | null = null;
+    let longPressOrigin: {
+      x: number;
+      y: number;
+      lastX: number;
+      lastY: number;
+    } | null = null;
+    const cancelLongPress = () => {
+      if (longPressTimerId !== null) {
+        window.clearTimeout(longPressTimerId);
+        longPressTimerId = null;
+      }
+      longPressOrigin = null;
+    };
+
     const selDisposable = term.onSelectionChange(() => {
       invalidateCanvasRowHashes?.();
       if (restoringSelection) return;
+      if (term.hasSelection() && longPressTimerId !== null) {
+        cancelLongPress();
+      }
       const live = term.getSelection();
       if (live) {
         recordSelectionRange(entry);
@@ -1123,12 +1413,48 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       }
     };
 
+    let pendingCtrlLink: { text: string; x: number; y: number } | null = null;
+
+    const syncCtrlHeldClass = (held: boolean) => {
+      host.classList.toggle("is-ctrl-held", held);
+    };
+    const handleWindowKeyModifier = (e: KeyboardEvent) => {
+      syncCtrlHeldClass(e.ctrlKey || e.metaKey);
+      if (longPressTimerId !== null) {
+        cancelLongPress();
+      }
+    };
+    const handleWindowBlur = () => {
+      host.classList.remove("is-ctrl-held");
+      pendingCtrlLink = null;
+      isPaneDragActive = false;
+      cancelLongPress();
+    };
+    const handleWindowPointerEndCapture = () => {
+      if (ignoringSyntheticMouseUp) return;
+      isPaneDragActive = false;
+      cancelLongPress();
+    };
+
     const handleMouseDownCapture = (e: MouseEvent) => {
+      cancelLongPress();
+      isPaneDragActive = false;
       if (e.button === 2 && !e.shiftKey) {
         // Keep xterm.js from clearing selection or sending right-click VT sequences to TUI apps
         e.stopPropagation();
         return;
       }
+      if (e.button === 0 && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
+        const linkTarget = findLinkAtClientPoint(e.clientX, e.clientY);
+        if (linkTarget) {
+          pendingCtrlLink = { text: linkTarget, x: e.clientX, y: e.clientY };
+          e.preventDefault();
+          e.stopPropagation();
+          term.focus();
+          return;
+        }
+      }
+      pendingCtrlLink = null;
       if (e.button === 0) {
         const origShift = e.shiftKey;
         clearRetainedSelection(sel);
@@ -1145,11 +1471,93 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
           sel.lastClientY = e.clientY;
           startEdgeScrollTimer();
         }
+        const screenEl = term.element?.querySelector<HTMLElement>(".xterm-screen");
+        const screenRect = screenEl?.getBoundingClientRect();
+        const insideScreen =
+          !screenRect ||
+          (e.clientX >= screenRect.left &&
+            e.clientX <= screenRect.right &&
+            e.clientY >= screenRect.top &&
+            e.clientY <= screenRect.bottom);
+        // Stationary primary hold (480ms, <4px jitter) arms pane drag mode without affecting drag-to-copy selection
+        if (
+          onPaneLongPressStartRef.current &&
+          insideScreen &&
+          !term.hasSelection() &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !origShift &&
+          e.detail <= 1
+        ) {
+          longPressOrigin = {
+            x: e.clientX,
+            y: e.clientY,
+            lastX: e.clientX,
+            lastY: e.clientY,
+          };
+          longPressTimerId = window.setTimeout(() => {
+            const origin = longPressOrigin;
+            longPressTimerId = null;
+            longPressOrigin = null;
+            if (
+              !origin ||
+              sel.hasDragged ||
+              term.hasSelection() ||
+              sel.retainedText.length > 0
+            ) {
+              return;
+            }
+            stopEdgeScrollTimer();
+            cancelTerminalPointerSelection(paneId);
+            const target =
+              term.element?.querySelector<HTMLElement>(".xterm-screen") ?? host;
+            ignoringSyntheticMouseUp = true;
+            try {
+              target.dispatchEvent(
+                new MouseEvent("mouseup", {
+                  bubbles: true,
+                  cancelable: true,
+                  view: window,
+                  button: 0,
+                  buttons: 0,
+                  clientX: origin.lastX,
+                  clientY: origin.lastY,
+                })
+              );
+            } finally {
+              ignoringSyntheticMouseUp = false;
+            }
+            clearRetainedSelection(sel);
+            term.clearSelection();
+            isPaneDragActive = true;
+            onPaneLongPressStartRef.current?.(paneId, origin.lastX, origin.lastY);
+          }, 480);
+        }
         flipShiftKeyIfTui(e);
       }
     };
 
     const handleMouseMoveCapture = (e: MouseEvent) => {
+      if (isPaneDragActive) {
+        e.stopPropagation();
+        return;
+      }
+      if (longPressOrigin) {
+        longPressOrigin.lastX = e.clientX;
+        longPressOrigin.lastY = e.clientY;
+        if (
+          sel.hasDragged ||
+          term.hasSelection() ||
+          Math.hypot(
+            e.clientX - longPressOrigin.x,
+            e.clientY - longPressOrigin.y
+          ) >= LONG_PRESS_MOVE_SLOP_PX
+        ) {
+          cancelLongPress();
+        }
+      }
+      syncCtrlHeldClass(e.ctrlKey || e.metaKey);
       if (
         !sel.isPointerSelecting &&
         e.buttons === 0 &&
@@ -1157,9 +1565,17 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         term.modes.mouseTrackingMode !== "none" &&
         (term.hasSelection() || sel.retainedText.length > 0)
       ) {
-        // Block ?1003h passive mousemove from wiping active/retained selection
-        e.stopPropagation();
-        return;
+        if (
+          !(e.ctrlKey || e.metaKey) ||
+          findLinkAtClientPoint(e.clientX, e.clientY) === null
+        ) {
+          // Block ?1003h passive mousemove from wiping active/retained selection unless hovering a link with Ctrl
+          host
+            .querySelector(".xterm-screen")
+            ?.classList.remove("xterm-cursor-pointer");
+          e.stopPropagation();
+          return;
+        }
       }
       if (sel.isPointerSelecting) {
         flipShiftKeyIfTui(e);
@@ -1167,6 +1583,27 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     };
 
     const handleMouseUpCapture = (e: MouseEvent) => {
+      if (ignoringSyntheticMouseUp) {
+        if (e.button === 0) {
+          flipShiftKeyIfTui(e);
+        }
+        return;
+      }
+      isPaneDragActive = false;
+      cancelLongPress();
+      if (pendingCtrlLink) {
+        const pending = pendingCtrlLink;
+        pendingCtrlLink = null;
+        e.preventDefault();
+        e.stopPropagation();
+        if (
+          Math.hypot(e.clientX - pending.x, e.clientY - pending.y) < 6 &&
+          (e.ctrlKey || e.metaKey)
+        ) {
+          void openTerminalLink(paneId, pending.text);
+        }
+        return;
+      }
       if (e.button === 2 && !e.shiftKey) {
         e.stopPropagation();
         return;
@@ -1177,6 +1614,20 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     };
 
     const handleWindowMouseMove = (e: MouseEvent) => {
+      if (longPressOrigin) {
+        longPressOrigin.lastX = e.clientX;
+        longPressOrigin.lastY = e.clientY;
+        if (
+          sel.hasDragged ||
+          term.hasSelection() ||
+          Math.hypot(
+            e.clientX - longPressOrigin.x,
+            e.clientY - longPressOrigin.y
+          ) >= LONG_PRESS_MOVE_SLOP_PX
+        ) {
+          cancelLongPress();
+        }
+      }
       if (!sel.isPointerSelecting) return;
       sel.lastClientX = e.clientX;
       sel.lastClientY = e.clientY;
@@ -1205,8 +1656,25 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       }
     };
 
-    const handleWindowMouseUp = () => {
+    const handleWindowMouseUp = (e: MouseEvent) => {
+      if (ignoringSyntheticMouseUp) return;
+      isPaneDragActive = false;
+      cancelLongPress();
+      if (pendingCtrlLink) {
+        const pending = pendingCtrlLink;
+        pendingCtrlLink = null;
+        e.preventDefault();
+        e.stopPropagation();
+        if (
+          Math.hypot(e.clientX - pending.x, e.clientY - pending.y) < 6 &&
+          (e.ctrlKey || e.metaKey)
+        ) {
+          void openTerminalLink(paneId, pending.text);
+        }
+        return;
+      }
       if (!sel.isPointerSelecting) return;
+      cancelLongPress();
       stopEdgeScrollTimer();
       recordSelectionRange(entry);
       composeSelectionText(entry);
@@ -1220,6 +1688,11 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     host.addEventListener("mouseup", handleMouseUpCapture, true);
     window.addEventListener("mousemove", handleWindowMouseMove);
     window.addEventListener("mouseup", handleWindowMouseUp);
+    window.addEventListener("pointerup", handleWindowPointerEndCapture, true);
+    window.addEventListener("mouseup", handleWindowPointerEndCapture, true);
+    window.addEventListener("keydown", handleWindowKeyModifier);
+    window.addEventListener("keyup", handleWindowKeyModifier);
+    window.addEventListener("blur", handleWindowBlur);
 
     const extendSelectionAtPointer = () => {
       const screenEl = host.querySelector<HTMLElement>(".xterm-screen") ?? host;
@@ -1429,6 +1902,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     };
 
     const handleWheelCapture = (e: WheelEvent) => {
+      cancelLongPress();
       if (e.ctrlKey || e.metaKey) return;
       if (e.deltaY === 0) return;
       const lineHeightPx = Math.max(16, (term.options.fontSize ?? 14) * 1.24);
@@ -1622,6 +2096,7 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
         window.cancelAnimationFrame(wheelScrollRafId);
         wheelScrollRafId = null;
       }
+      cancelLongPress();
       stopEdgeScrollTimer();
       observer.disconnect();
       host.removeEventListener("paste", handleDomPaste, true);
@@ -1632,9 +2107,16 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       host.removeEventListener("wheel", handleWheelCapture, true);
       window.removeEventListener("mousemove", handleWindowMouseMove);
       window.removeEventListener("mouseup", handleWindowMouseUp);
+      window.removeEventListener("pointerup", handleWindowPointerEndCapture, true);
+      window.removeEventListener("mouseup", handleWindowPointerEndCapture, true);
+      window.removeEventListener("keydown", handleWindowKeyModifier);
+      window.removeEventListener("keyup", handleWindowKeyModifier);
+      window.removeEventListener("blur", handleWindowBlur);
+      host.classList.remove("is-ctrl-held");
       textarea?.removeEventListener("focus", handleTextareaFocus);
       selDisposable.dispose();
       titleDisposable.dispose();
+      linkProviderDisposable.dispose();
       decrqmDisposable.dispose();
       writeParsedDisposable.dispose();
       dataDisposable.dispose();
@@ -1846,6 +2328,16 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
       const entry = terminalRegistry.get(paneId);
       if (entry) {
         const id = window.requestAnimationFrame(() => {
+          const activeEl = document.activeElement;
+          if (
+            activeEl instanceof HTMLElement &&
+            (activeEl.classList.contains("tab-pill-rename-input") ||
+              activeEl.closest(
+                ".modal-backdrop, .quick-overlay, .ai-bar, .tab-identity-popover, .terminal-search-bar"
+              ))
+          ) {
+            return;
+          }
           entry.term.focus();
         });
         return () => window.cancelAnimationFrame(id);
@@ -1857,7 +2349,8 @@ const TerminalPaneInner: React.FC<TerminalPaneProps> = ({
     <div
       className={`terminal-pane${isSplit ? " is-split" : ""}${
         isSplit && isActive ? " is-active-split" : ""
-      }`}
+      }${isDraggingSource ? " is-dragging-source" : ""}`}
+      style={layoutStyle}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
       onMouseDown={() => {

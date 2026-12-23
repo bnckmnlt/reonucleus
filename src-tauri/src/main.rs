@@ -174,6 +174,7 @@ fn main() {
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_get_cwds,
+            pty::pty_get_pane_meta,
             pty::set_display_refresh_rate,
             pty::get_home_dir,
             pty::force_quit_app,
@@ -202,6 +203,7 @@ fn main() {
             tools::save_clipboard_image,
             tools::clipboard_write_text,
             tools::clipboard_read_text,
+            tools::open_terminal_link,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

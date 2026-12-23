@@ -98,13 +98,24 @@ const {
 const {
   MAX_RESTORED_PANES,
   accumulateWheelLines,
+  collectLeafIds,
+  computeDockZone,
   computeRefreshTimings,
+  computeTabReorderIndex,
   createSession,
+  detectAppIdentityFromToken,
   diffRowRangeByHash,
+  dockSubtreeAtPane,
+  extractTerminalLinksFromLine,
+  formatTabCwdPrefix,
   hashBufferRowData,
+  moveLeafToZone,
   parseSavedSessions,
+  reorderTabs,
+  resolveTabDisplayIdentity,
   sanitizeSessionLabel,
   scanSyncOutputState,
+  swapLeavesInTree,
 } = treeUtils;
 
 function makeConfig(shortcutOverrides = {}) {
@@ -536,7 +547,10 @@ await runTests([
       const term = new Terminal({ rows: 4, cols: 20, allowProposedApi: true });
       try {
         await new Promise((resolve) =>
-          term.write("Hello \x1b[31mWorld\x1b[0m\r\nRow2", resolve)
+          term.write(
+            "Hello \x1b[31mWorld\x1b[0m\r\n\x1b]8;;https://example.com\x07Row2\x1b]8;;\x07",
+            resolve
+          )
         );
         const line0 = term._core._bufferService.buffer.lines.get(0);
         const line1 = term._core._bufferService.buffer.lines.get(1);
@@ -544,6 +558,13 @@ await runTests([
         assert.equal(line0._data.length, 20 * 3);
         assert.equal("_combined" in line0, true);
         assert.equal("_extendedAttrs" in line0, true);
+        assert.equal(typeof term._core._oscLinkService?.getLinkData, "function");
+        const row2UrlId = line1._extendedAttrs?.[0]?.urlId;
+        assert.ok(row2UrlId > 0);
+        assert.equal(
+          term._core._oscLinkService.getLinkData(row2UrlId)?.uri,
+          "https://example.com"
+        );
         assert.notEqual(
           hashBufferRowData(line0, 20),
           hashBufferRowData(line1, 20)
@@ -788,6 +809,294 @@ await runTests([
       assert.equal(restoredPaneIds.length, 48);
       assert.equal(restoredPaneIds[0], "pane-0");
       assert.equal(restoredPaneIds[47], "pane-47");
+    },
+  ],
+  [
+    "links: extractTerminalLinksFromLine extracts URLs, file:// URIs, directories, and files while ignoring ratios and prose",
+    () => {
+      const texts = (line) => {
+        const links = extractTerminalLinksFromLine(line);
+        for (let i = 0; i < links.length; i += 1) {
+          const link = links[i];
+          assert.equal(
+            line.slice(link.startIndex, link.endIndex),
+            link.text,
+            `span mismatch for "${link.text}" in "${line}"`
+          );
+          if (i > 0) {
+            assert.ok(
+              link.startIndex >= links[i - 1].endIndex,
+              `overlapping or unsorted links in "${line}"`
+            );
+          }
+        }
+        return links.map((l) => l.text);
+      };
+
+      // Web URLs with balanced parens vs prose parens
+      assert.deepEqual(
+        texts("See (https://en.wikipedia.org/wiki/Rust_(programming_language))."),
+        ["https://en.wikipedia.org/wiki/Rust_(programming_language)"]
+      );
+      // TUI box-border exclusion
+      assert.deepEqual(
+        texts("│ https://github.com/bnckmnlt/reonucleus│"),
+        ["https://github.com/bnckmnlt/reonucleus"]
+      );
+
+      // Escaped literal sequences (\a, \e, \n) terminate file:// / https:// matches cleanly
+      const escapedOsc = texts(
+        "printf '\\e]8;;file:///home/user/repo/README.md#L10\\aREADME.md\\e]8;;\\a\\n'"
+      );
+      assert.ok(
+        escapedOsc.includes("file:///home/user/repo/README.md#L10"),
+        `expected escaped backslash to terminate file:// URI, got ${JSON.stringify(escapedOsc)}`
+      );
+      const mdLinks = texts(
+        "Edit [TerminalPane.tsx](file:///home/user/repo/src/components/TerminalPane.tsx#L714-L885), done."
+      );
+      assert.ok(
+        mdLinks.includes(
+          "file:///home/user/repo/src/components/TerminalPane.tsx#L714-L885"
+        ),
+        `expected file:// URI without trailing punctuation, got ${JSON.stringify(mdLinks)}`
+      );
+
+      // Unix absolute, tilde, dot-relative, and Windows paths
+      assert.deepEqual(
+        texts("cd ~/repos/app && ls ./src/components/ /var/log/syslog"),
+        ["~/repos/app", "./src/components/", "/var/log/syslog"]
+      );
+      assert.deepEqual(
+        texts("Error at C:\\Users\\dev\\project\\src\\main.rs:42:10:"),
+        ["C:\\Users\\dev\\project\\src\\main.rs:42:10"]
+      );
+
+      // Workspace-relative paths & standalone files
+      assert.deepEqual(
+        texts(
+          "Modified src/App.tsx:246:5, src-tauri/src/tools.rs, scripts/, and README.md."
+        ),
+        [
+          "src/App.tsx:246:5",
+          "src-tauri/src/tools.rs",
+          "scripts/",
+          "README.md",
+        ]
+      );
+
+      // False-positive exclusion: ratios, prose slashes, version strings
+      assert.deepEqual(
+        texts(
+          "Orchestrator | ctx 0/1M | 21/21 passed | yes/no | UI/UX | TCP/IP | v0.3.12"
+        ),
+        []
+      );
+
+      // Boundary & validation: empty string and >4096-char lines return []
+      assert.deepEqual(extractTerminalLinksFromLine(""), []);
+      assert.deepEqual(
+        extractTerminalLinksFromLine(
+          "https://example.com " + "x".repeat(4080)
+        ),
+        []
+      );
+    },
+  ],
+  [
+    "tabIdentity: detects harness/CLI apps, honors custom overrides, and formats compact left CWD",
+    () => {
+      assert.deepEqual(detectAppIdentityFromToken("agy"), {
+        label: "Antigravity",
+        icon: "sparkles",
+      });
+      assert.deepEqual(detectAppIdentityFromToken("claude"), {
+        label: "Claude",
+        icon: "bot",
+      });
+      assert.deepEqual(detectAppIdentityFromToken("codex"), {
+        label: "Codex",
+        icon: "cpu",
+      });
+      assert.deepEqual(detectAppIdentityFromToken("nano"), {
+        label: "Nano",
+        icon: "file-edit",
+      });
+      assert.deepEqual(detectAppIdentityFromToken("nvim"), {
+        label: "Neovim",
+        icon: "file-code",
+      });
+      assert.equal(detectAppIdentityFromToken("user@host: ~/repos/app"), null);
+
+      const autoTab = {
+        id: "tab-1",
+        title: "Shell 1",
+        root: { type: "leaf", paneId: "pane-1" },
+        activePaneId: "pane-1",
+      };
+      const agyRes = resolveTabDisplayIdentity({
+        tab: autoTab,
+        fallbackIndex: 1,
+        fgProcess: "agy",
+      });
+      assert.equal(agyRes.label, "Antigravity");
+      assert.equal(agyRes.icon, "sparkles");
+
+      // Custom title and pinned icon override auto-detection
+      const pinnedTab = {
+        ...autoTab,
+        title: "Deploy Box",
+        customTitle: true,
+        icon: "flame",
+      };
+      const pinnedRes = resolveTabDisplayIdentity({
+        tab: pinnedTab,
+        fallbackIndex: 1,
+        fgProcess: "nano",
+      });
+      assert.equal(pinnedRes.label, "Deploy Box");
+      assert.equal(pinnedRes.icon, "flame");
+      assert.equal(pinnedRes.detected?.label, "Nano");
+
+      // Idle shell falls back cleanly to Shell N + terminal icon
+      const idleRes = resolveTabDisplayIdentity({
+        tab: autoTab,
+        fallbackIndex: 2,
+        fgProcess: null,
+        oscTitle: "dev@host: ~/repos",
+      });
+      assert.equal(idleRes.label, "Shell 1");
+      assert.equal(idleRes.icon, "terminal");
+
+      // Compact left CWD formatting
+      assert.equal(formatTabCwdPrefix("/home/user", "/home/user"), "~");
+      assert.equal(
+        formatTabCwdPrefix("/home/user/projects", "/home/user"),
+        "~/projects"
+      );
+      assert.equal(
+        formatTabCwdPrefix("/home/user/repos/ai/warp-term", "/home/user"),
+        "~/…/warp-term"
+      );
+      assert.equal(
+        formatTabCwdPrefix("C:\\Users\\dev\\code\\app", "C:\\Users\\dev"),
+        "~/…/app"
+      );
+      assert.equal(formatTabCwdPrefix("", "/home/user"), "");
+    },
+  ],
+  [
+    "splitDrag: computeDockZone, dockSubtreeAtPane, swapLeavesInTree, moveLeafToZone, and reorderTabs",
+    () => {
+      assert.equal(computeDockZone(0.1, 0.5, false), "left");
+      assert.equal(computeDockZone(0.9, 0.5, false), "right");
+      assert.equal(computeDockZone(0.5, 0.1, false), "top");
+      assert.equal(computeDockZone(0.5, 0.9, false), "bottom");
+      assert.equal(computeDockZone(0.5, 0.5, true), "center");
+
+      // 3-way multi-split docking: p1 + right(p2) + bottom(p3 on p2)
+      const root1 = { type: "leaf", paneId: "p1" };
+      const root2 = dockSubtreeAtPane(
+        root1,
+        "p1",
+        { type: "leaf", paneId: "p2" },
+        "right"
+      );
+      assert.equal(root2.type, "split");
+      assert.equal(root2.direction, "horizontal");
+      assert.deepEqual(collectLeafIds(root2), ["p1", "p2"]);
+
+      const root3 = dockSubtreeAtPane(
+        root2,
+        "p2",
+        { type: "leaf", paneId: "p3" },
+        "bottom"
+      );
+      assert.deepEqual(collectLeafIds(root3), ["p1", "p2", "p3"]);
+
+      // Swap p1 and p3 in place
+      const swapped = swapLeavesInTree(root3, "p1", "p3");
+      assert.deepEqual(collectLeafIds(swapped), ["p3", "p2", "p1"]);
+
+      // Move p1 to top of p3
+      const moved = moveLeafToZone(swapped, "p1", "p3", "top");
+      assert.deepEqual(collectLeafIds(moved), ["p1", "p3", "p2"]);
+
+      // Tab reorder
+      const tabs = [{ id: "t1" }, { id: "t2" }, { id: "t3" }];
+      assert.deepEqual(
+        reorderTabs(tabs, "t3", 0).map((t) => t.id),
+        ["t3", "t1", "t2"]
+      );
+      assert.equal(reorderTabs(tabs, "t2", 1), tabs);
+
+      // Directional computeTabReorderIndex: equal widths left/right
+      const equalBounds = [
+        { left: 0, width: 100 },
+        { left: 102, width: 100 },
+        { left: 204, width: 100 },
+      ];
+      assert.equal(computeTabReorderIndex(equalBounds, 2, 140), 1);
+      assert.equal(computeTabReorderIndex(equalBounds, 2, 40), 0);
+      assert.equal(computeTabReorderIndex(equalBounds, 2, 170), 2);
+      assert.equal(computeTabReorderIndex(equalBounds, 0, 160), 1);
+      assert.equal(computeTabReorderIndex(equalBounds, 0, 260), 2);
+      assert.equal(computeTabReorderIndex(equalBounds, 0, 140), 0);
+
+      // Asymmetric widths (190px wide + 95px narrow): swapping at x=94 must NOT oscillate back at x=94
+      const asymBefore = [
+        { left: 0, width: 190 },
+        { left: 192, width: 95 },
+      ];
+      assert.equal(computeTabReorderIndex(asymBefore, 1, 94), 0);
+      const asymAfter = [
+        { left: 0, width: 95 },
+        { left: 97, width: 190 },
+      ];
+      assert.equal(computeTabReorderIndex(asymAfter, 0, 94), 0);
+      // Dragging wide tab right across narrow tab at x=240 must NOT oscillate back at x=240
+      assert.equal(computeTabReorderIndex(asymBefore, 0, 240), 1);
+      assert.equal(computeTabReorderIndex(asymAfter, 1, 240), 1);
+    },
+  ],
+  [
+    "sessions: parseSavedSessions persists customTitle and valid icon while dropping invalid icons",
+    () => {
+      const parsed = parseSavedSessions(
+        JSON.stringify({
+          activeSessionId: "sess-icon",
+          sessions: [
+            {
+              id: "sess-icon",
+              name: "Work",
+              activeTabId: "tab-a",
+              tabs: [
+                {
+                  id: "tab-a",
+                  title: "My AI",
+                  customTitle: true,
+                  icon: "sparkles",
+                  activePaneId: "p-a",
+                  root: { type: "leaf", paneId: "p-a" },
+                },
+                {
+                  id: "tab-b",
+                  title: "Shell 2",
+                  customTitle: false,
+                  icon: "not-a-real-icon",
+                  activePaneId: "p-b",
+                  root: { type: "leaf", paneId: "p-b" },
+                },
+              ],
+            },
+          ],
+        })
+      );
+      assert.ok(parsed);
+      assert.equal(parsed.sessions[0].tabs[0].customTitle, true);
+      assert.equal(parsed.sessions[0].tabs[0].icon, "sparkles");
+      assert.equal(parsed.sessions[0].tabs[1].customTitle, undefined);
+      assert.equal(parsed.sessions[0].tabs[1].icon, undefined);
     },
   ],
 ]);

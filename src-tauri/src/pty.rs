@@ -40,6 +40,8 @@ pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, PtySession>>>,
 }
 
+pub type SessionCwdSources = (Option<u32>, Arc<Mutex<Option<String>>>);
+
 impl PtyManager {
     pub fn kill_all(&self) {
         // Retry briefly so an in-flight resize or CWD snapshot cannot cause kill_all to silently
@@ -60,6 +62,36 @@ impl PtyManager {
             }
         }
     }
+
+    pub fn snapshot_session_cwd_sources(&self, id: &str) -> Option<SessionCwdSources> {
+        let sessions = self.sessions.lock().ok()?;
+        sessions.get(id).map(|s| (s.pid, Arc::clone(&s.osc_cwd)))
+    }
+}
+
+pub fn resolve_cwd_from_sources(
+    pid: Option<u32>,
+    osc_cwd: &Arc<Mutex<Option<String>>>,
+) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = pid {
+        if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pid;
+    if let Ok(guard) = osc_cwd.lock() {
+        if let Some(ref dir) = *guard {
+            let p = std::path::PathBuf::from(dir);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(unix)]
@@ -942,14 +974,399 @@ pub async fn pty_kill(state: State<'_, PtyManager>, id: String) -> Result<(), St
     .map_err(|e| format!("kill task failed: {e}"))?
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PaneRuntimeMeta {
+    pub cwd: Option<String>,
+    pub fg_process: Option<String>,
+}
+
+fn normalize_binary_token(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == '(' || c == ')')
+        .trim_start_matches('-');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let lower = base.to_ascii_lowercase();
+    let stripped = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".cmd"))
+        .or_else(|| lower.strip_suffix(".bat"))
+        .or_else(|| lower.strip_suffix(".ps1"))
+        .unwrap_or(&lower);
+    if stripped.is_empty() {
+        None
+    } else {
+        Some(stripped.to_string())
+    }
+}
+
+fn is_shell_binary(name: &str) -> bool {
+    matches!(
+        name,
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "csh"
+            | "tcsh"
+            | "nu"
+            | "nushell"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+            | "conhost"
+            | "openconsole"
+    )
+}
+
+fn is_wrapper_binary(name: &str) -> bool {
+    matches!(
+        name,
+        "env" | "sudo" | "doas" | "node" | "nodejs" | "bun" | "deno" | "npx" | "pnpx" | "python"
+            | "python3" | "py" | "uv" | "uvx" | "ruby" | "perl"
+    )
+}
+
+fn extract_known_harness_from_arg(arg: &str) -> Option<&'static str> {
+    let lower = arg.to_ascii_lowercase();
+    if lower.contains("antigravity") {
+        return Some("antigravity");
+    }
+    if lower.contains("claude-code") || lower.contains("@anthropic-ai/claude") {
+        return Some("claude");
+    }
+    if lower.contains("codex") {
+        return Some("codex");
+    }
+    if lower.contains("gemini-cli") || lower.contains("@google/gemini") {
+        return Some("gemini");
+    }
+    if lower.contains("opencode") {
+        return Some("opencode");
+    }
+    if lower.contains("aider") {
+        return Some("aider");
+    }
+    if lower.contains("qwen-code") {
+        return Some("qwen-code");
+    }
+    None
+}
+
+pub fn extract_process_program_token(
+    comm: &str,
+    cmdline_args: &[&str],
+    shell_cmd: &str,
+) -> Option<String> {
+    let shell_name = normalize_binary_token(shell_cmd);
+    let comm_tok = normalize_binary_token(comm);
+    let argv0_tok = cmdline_args.first().and_then(|a| normalize_binary_token(a));
+    let primary = comm_tok.or(argv0_tok.clone())?;
+
+    if shell_name.as_deref() == Some(primary.as_str()) || is_shell_binary(&primary) {
+        return None;
+    }
+
+    if is_wrapper_binary(&primary) {
+        let mut iter = cmdline_args.iter().skip(1).peekable();
+        while let Some(arg) = iter.next() {
+            let trimmed = arg.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if trimmed == "-m" {
+                if let Some(module_arg) = iter.next() {
+                    if let Some(mod_tok) = normalize_binary_token(module_arg) {
+                        if !is_shell_binary(&mod_tok) {
+                            return Some(mod_tok);
+                        }
+                    }
+                }
+                continue;
+            }
+            if trimmed.starts_with('-') || trimmed.contains('=') {
+                continue;
+            }
+            if let Some(harness) = extract_known_harness_from_arg(trimmed) {
+                return Some(harness.to_string());
+            }
+            if let Some(tok) = normalize_binary_token(trimmed) {
+                if !is_shell_binary(&tok)
+                    && !matches!(tok.as_str(), "cli.js" | "index.js" | "main.js" | "bin.js")
+                {
+                    let clean = tok
+                        .strip_suffix(".js")
+                        .or_else(|| tok.strip_suffix(".mjs"))
+                        .or_else(|| tok.strip_suffix(".cjs"))
+                        .or_else(|| tok.strip_suffix(".py"))
+                        .unwrap_or(&tok);
+                    if !clean.is_empty() && !is_wrapper_binary(clean) {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+        if matches!(primary.as_str(), "env" | "sudo" | "doas") {
+            return None;
+        }
+        return Some(primary);
+    }
+
+    if let Some(first_arg) = cmdline_args.first() {
+        if let Some(harness) = extract_known_harness_from_arg(first_arg) {
+            return Some(harness.to_string());
+        }
+    }
+
+    Some(primary)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_read_proc_program_token(pid: u32, shell_cmd: &str) -> Option<String> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let mut raw_cmdline = Vec::with_capacity(256);
+    if let Ok(file) = std::fs::File::open(format!("/proc/{pid}/cmdline")) {
+        use std::io::Read;
+        let _ = file.take(8192).read_to_end(&mut raw_cmdline);
+    }
+    let decoded = String::from_utf8_lossy(&raw_cmdline);
+    let args: Vec<&str> = decoded.split('\0').filter(|s| !s.is_empty()).collect();
+    if comm.is_empty() && args.is_empty() {
+        return None;
+    }
+    extract_process_program_token(&comm, &args, shell_cmd)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_fg_process_linux(
+    pid: Option<u32>,
+    master_fg_pgid: Option<u32>,
+    shell_cmd: &str,
+) -> Option<String> {
+    let fg_pgid = master_fg_pgid.or_else(|| {
+        let p = pid?;
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        let (_, rest) = stat.rsplit_once(')')?;
+        let tpgid = rest.split_whitespace().nth(5)?.parse::<i32>().ok()?;
+        (tpgid > 1).then_some(tpgid as u32)
+    })?;
+    if Some(fg_pgid) == pid {
+        return None;
+    }
+    let leader_tok = linux_read_proc_program_token(fg_pgid, shell_cmd);
+    let needs_child_check = leader_tok
+        .as_deref()
+        .map(|t| is_wrapper_binary(t) || is_shell_binary(t))
+        .unwrap_or(true);
+    if needs_child_check {
+        if let Ok(children) =
+            std::fs::read_to_string(format!("/proc/{fg_pgid}/task/{fg_pgid}/children"))
+        {
+            for child_pid in children
+                .split_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+                .take(4)
+            {
+                if let Some(child_tok) = linux_read_proc_program_token(child_pid, shell_cmd) {
+                    if !is_wrapper_binary(&child_tok) {
+                        return Some(child_tok);
+                    }
+                }
+            }
+        }
+    }
+    leader_tok
+}
+
+#[cfg(windows)]
+fn snapshot_windows_process_table() -> Vec<(u32, u32, String)> {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: *mut c_void, lppe: *mut ProcessEntry32W) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot.is_null() || snapshot.addr() == usize::MAX {
+        return Vec::new();
+    }
+
+    let mut entries: Vec<(u32, u32, String)> = Vec::new();
+    let mut entry: ProcessEntry32W = unsafe { zeroed() };
+    entry.dw_size = size_of::<ProcessEntry32W>() as u32;
+
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            let nul_pos = entry
+                .sz_exe_file
+                .iter()
+                .position(|&u| u == 0)
+                .unwrap_or(entry.sz_exe_file.len());
+            let exe = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
+            entries.push((entry.th32_process_id, entry.th32_parent_process_id, exe));
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    entries
+}
+
+#[cfg(windows)]
+fn resolve_fg_process_windows(
+    shell_pid: Option<u32>,
+    shell_cmd: &str,
+    entries: &[(u32, u32, String)],
+) -> Option<String> {
+    use std::collections::{HashSet, VecDeque};
+
+    let root_pid = shell_pid?;
+    let mut visited = HashSet::from([root_pid]);
+    let mut queue = VecDeque::from([(root_pid, 0u8)]);
+    let mut deepest: Option<String> = None;
+
+    while let Some((parent, depth)) = queue.pop_front() {
+        if depth >= 4 {
+            continue;
+        }
+        for (pid, ppid, exe) in entries {
+            if *ppid != parent || !visited.insert(*pid) {
+                continue;
+            }
+            let lower = exe.to_ascii_lowercase();
+            if lower == "conhost.exe" || lower == "openconsole.exe" {
+                continue;
+            }
+            if let Some(tok) = extract_process_program_token(exe, &[exe.as_str()], shell_cmd) {
+                if !is_wrapper_binary(&tok) || deepest.is_none() {
+                    deepest = Some(tok);
+                }
+            }
+            queue.push_back((*pid, depth + 1));
+        }
+    }
+    deepest
+}
+
+const MAX_META_QUERY_IDS: usize = 64;
+
+fn normalize_meta_query_ids(ids: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len().min(MAX_META_QUERY_IDS));
+    let mut out = Vec::with_capacity(ids.len().min(MAX_META_QUERY_IDS));
+    for id in ids {
+        if out.len() >= MAX_META_QUERY_IDS {
+            break;
+        }
+        if seen.insert(id.clone()) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub async fn pty_get_pane_meta(
+    state: State<'_, PtyManager>,
+    ids: Vec<String>,
+) -> Result<HashMap<String, PaneRuntimeMeta>, String> {
+    let unique_ids = normalize_meta_query_ids(ids);
+    let snapshots: Vec<_> = {
+        let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
+        unique_ids
+            .into_iter()
+            .filter_map(|id| {
+                sessions.get(&id).map(|s| {
+                    #[cfg(target_os = "linux")]
+                    let master_fg = s
+                        .master
+                        .process_group_leader()
+                        .filter(|&pgid| pgid > 1)
+                        .and_then(|pgid| u32::try_from(pgid).ok());
+                    #[cfg(not(target_os = "linux"))]
+                    let master_fg: Option<u32> = None;
+                    (
+                        id,
+                        s.pid,
+                        master_fg,
+                        Arc::clone(&s.osc_cwd),
+                        s.shell_cmd.clone(),
+                    )
+                })
+            })
+            .collect()
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let win_procs = snapshot_windows_process_table();
+
+        let mut result = HashMap::new();
+        for (id, pid, master_fg, osc_cwd, shell_cmd) in snapshots {
+            let cwd =
+                resolve_cwd_from_sources(pid, &osc_cwd).map(|d| d.to_string_lossy().into_owned());
+            #[cfg(target_os = "linux")]
+            let fg_process = resolve_fg_process_linux(pid, master_fg, &shell_cmd);
+            #[cfg(windows)]
+            let fg_process = {
+                let _ = master_fg;
+                resolve_fg_process_windows(pid, &shell_cmd, &win_procs)
+            };
+            #[cfg(all(unix, not(target_os = "linux")))]
+            let fg_process: Option<String> = {
+                let _ = (master_fg, &shell_cmd);
+                None
+            };
+            if cwd.is_some() || fg_process.is_some() {
+                result.insert(id, PaneRuntimeMeta { cwd, fg_process });
+            }
+        }
+        result
+    })
+    .await
+    .map_err(|e| format!("pane meta snapshot failed: {e}"))
+}
+
 #[tauri::command]
 pub async fn pty_get_cwds(
     state: State<'_, PtyManager>,
     ids: Vec<String>,
 ) -> Result<HashMap<String, String>, String> {
+    let unique_ids = normalize_meta_query_ids(ids);
     let snapshots: Vec<_> = {
         let sessions = state.sessions.lock().map_err(|e| e.to_string())?;
-        ids.into_iter()
+        unique_ids
+            .into_iter()
             .filter_map(|id| {
                 sessions
                     .get(&id)
@@ -960,23 +1377,8 @@ pub async fn pty_get_cwds(
     tauri::async_runtime::spawn_blocking(move || {
         let mut result = HashMap::new();
         for (id, pid, osc_cwd) in snapshots {
-            #[cfg(target_os = "linux")]
-            if let Some(pid) = pid {
-                if let Ok(p) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
-                    if p.is_dir() {
-                        result.insert(id, p.to_string_lossy().into_owned());
-                        continue;
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = pid;
-            if let Ok(guard) = osc_cwd.lock() {
-                if let Some(ref dir) = *guard {
-                    if std::path::Path::new(dir).is_dir() {
-                        result.insert(id, dir.clone());
-                    }
-                }
+            if let Some(dir) = resolve_cwd_from_sources(pid, &osc_cwd) {
+                result.insert(id, dir.to_string_lossy().into_owned());
             }
         }
         result
@@ -1360,6 +1762,70 @@ mod tests {
         assert_eq!(is_valid_windows_target_pid(Some(4), 4000), None);
         assert_eq!(is_valid_windows_target_pid(Some(4000), 4000), None);
         assert_eq!(is_valid_windows_target_pid(Some(4004), 4000), Some(4004));
+    }
+
+    #[test]
+    fn extracts_foreground_program_tokens_for_direct_wrappers_and_shells() {
+        assert_eq!(
+            extract_process_program_token("nano", &["nano", "README.md"], "/bin/bash"),
+            Some("nano".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token("nvim", &["nvim", "src/App.tsx"], "/bin/zsh"),
+            Some("nvim".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token("htop", &["htop"], "/bin/bash"),
+            Some("htop".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token(
+                "node",
+                &["node", "/home/user/.local/bin/agy", "--help"],
+                "/bin/bash"
+            ),
+            Some("agy".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token(
+                "node",
+                &[
+                    "node",
+                    "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js"
+                ],
+                "/bin/bash"
+            ),
+            Some("claude".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token("python3", &["python3", "-m", "aider"], "/bin/zsh"),
+            Some("aider".to_string())
+        );
+        assert_eq!(
+            extract_process_program_token("bash", &["-bash"], "/bin/bash"),
+            None
+        );
+        assert_eq!(
+            extract_process_program_token("-zsh", &["-zsh"], "/bin/zsh"),
+            None
+        );
+        assert_eq!(
+            extract_process_program_token("pwsh.exe", &["pwsh.exe"], "pwsh.exe"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalizes_meta_query_ids_deduped_and_capped() {
+        let mut raw = Vec::new();
+        for i in 0..80 {
+            raw.push(format!("pane-{i}"));
+            raw.push(format!("pane-{i}"));
+        }
+        let normalized = normalize_meta_query_ids(raw);
+        assert_eq!(normalized.len(), MAX_META_QUERY_IDS);
+        assert_eq!(normalized[0], "pane-0");
+        assert_eq!(normalized[63], "pane-63");
     }
 
     #[cfg(windows)]
